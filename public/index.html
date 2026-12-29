@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LenoMusic-Web</title>
+<style>
+:root { --bg:#f4f5f8; --card:#fff; --line:#e3e6ee; --text:#1e2230; --muted:#6b7280; --primary:#3b6ef6; --danger:#d94848; --ok:#2e9e6a; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background:var(--bg); color:var(--text); font-size:14px; }
+header { background:#1f2433; color:#fff; padding:10px 18px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+header h1 { font-size:16px; margin:0; font-weight:600; }
+header .ver { color:#9aa3b8; font-size:12px; }
+nav { display:flex; gap:6px; margin-left:auto; flex-wrap:wrap; }
+nav button { background:transparent; color:#c9d0e0; border:1px solid transparent; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:13px; }
+nav button.active { background:#3b6ef6; color:#fff; }
+main { padding:14px 18px 40px; max-width:1500px; margin:0 auto; }
+.panel { display:none; }
+.panel.active { display:block; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+input[type=text], input[type=number], select, textarea { border:1px solid #cfd5e2; border-radius:6px; padding:6px 8px; font-size:13px; background:#fff; color:var(--text); }
+input[type=text] { min-width: 220px; }
+textarea { width:100%; min-height:110px; font-family: ui-monospace, Consolas, monospace; }
+button.btn { background:#e9ecf4; border:1px solid #cfd5e2; color:var(--text); padding:6px 12px; border-radius:6px; cursor:pointer; font-size:13px; }
+button.btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+button.btn.danger { background:#fff; border-color:#e6b8b8; color:var(--danger); }
+button.btn:disabled { opacity:.45; cursor:not-allowed; }
+table { width:100%; border-collapse:collapse; font-size:13px; }
+th, td { border-bottom:1px solid #eef0f5; padding:6px 8px; text-align:left; vertical-align:middle; }
+th { background:#f7f8fb; color:#4a5165; font-weight:600; position:sticky; top:0; }
+tbody tr:hover { background:#f7f9ff; }
+.tbl-wrap { max-height: 58vh; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+.muted { color:var(--muted); font-size:12px; }
+.tag { display:inline-block; padding:1px 6px; border-radius:4px; background:#eef2fb; color:#3552a5; font-size:12px; }
+.tag.ok { background:#e8f6ee; color:var(--ok); }
+.tag.bad { background:#fdecec; color:var(--danger); }
+.bar { width:110px; height:8px; background:#e9ecf4; border-radius:4px; overflow:hidden; display:inline-block; vertical-align:middle; }
+.bar > i { display:block; height:100%; background:var(--primary); width:0; }
+.sel { min-width: 320px; max-width: 420px; }
+.statusbar { position:fixed; bottom:0; left:0; right:0; background:#1f2433; color:#d5dbea; padding:5px 14px; font-size:12px; display:flex; gap:16px; }
+.toast { position:fixed; top:12px; right:12px; background:#1f2433; color:#fff; padding:8px 14px; border-radius:6px; font-size:13px; opacity:0; transition:opacity .2s; pointer-events:none; z-index:99; max-width:420px; }
+.toast.show { opacity:.95; }
+details summary { cursor:pointer; color:var(--muted); }
+.issue { color:var(--danger); }
+.kv { display:grid; grid-template-columns: 130px 1fr; gap:8px 10px; align-items:center; max-width:760px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LenoMusic-Web</h1><span class="ver" id="ver">…</span>
+  <nav id="nav">
+    <button data-tab="search" class="active">搜索</button>
+    <button data-tab="tasks">下载 <span id="taskBadge"></span></button>
+    <button data-tab="history">历史</button>
+    <button data-tab="import">导入歌单</button>
+    <button data-tab="library">音乐库</button>
+    <button data-tab="files">文件</button>
+    <button data-tab="settings">设置</button>
+  </nav>
+</header>
+<main>
+  <!-- 搜索 -->
+  <section class="panel active" id="panel-search">
+    <div class="card">
+      <div class="row">
+        <input type="text" id="q" placeholder="输入歌名 / 歌手，回车搜索">
+        <button class="btn primary" id="btnSearch">搜索</button>
+        <span class="muted">音源：</span><span id="searchSrcs"></span>
+        <label class="muted">每源条数 <input type="number" id="sLimit" min="5" max="50" style="width:64px"></label>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn primary" id="btnDlChecked">下载勾选</button>
+        <button class="btn" id="btnCheckAll">全选</button>
+        <button class="btn" id="btnUncheckAll">全不选</button>
+        <span class="muted" id="searchInfo">输入关键词开始搜索（免登录，使用各平台公开搜索）</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:30px"></th><th>歌名</th><th>歌手</th><th>专辑</th><th>时长</th><th>格式</th><th>大小</th><th>音源</th><th>操作</th></tr></thead>
+          <tbody id="searchBody"><tr><td colspan="9" class="muted">还没有搜索结果</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 下载任务 -->
+  <section class="panel" id="panel-tasks">
+    <div class="card">
+      <div class="row">
+        <button class="btn danger" id="btnCancel">取消下载</button>
+        <button class="btn" id="btnClearDone">清除已完成</button>
+        <span class="muted" id="taskInfo">暂无任务</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>#</th><th>歌名</th><th>歌手</th><th>音源</th><th>状态</th><th>进度</th><th>大小</th></tr></thead>
+          <tbody id="taskBody"><tr><td colspan="7" class="muted">还没有下载任务</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 历史 -->
+  <section class="panel" id="panel-history">
+    <div class="card">
+      <div class="row">
+        <label class="muted">筛选
+          <select id="histFilter">
+            <option value="all">全部</option><option value="ok">成功</option>
+            <option value="fail">失败</option><option value="cancel">已取消</option>
+          </select>
+        </label>
+        <button class="btn" id="btnHistRefresh">刷新</button>
+        <button class="btn" id="btnHistRetryFail">重下失败项</button>
+        <button class="btn danger" id="btnHistClear">清空历史</button>
+        <span class="muted" id="histInfo"></span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>歌曲</th><th>格式</th><th>大小</th><th>状态</th><th>完成时间</th><th>音源</th><th>操作</th></tr></thead>
+          <tbody id="histBody"><tr><td colspan="7" class="muted">还没有下载记录</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 导入歌单 -->
+  <section class="panel" id="panel-import">
+    <div class="card">
+      <div class="row">
+        <input type="text" id="impLink" placeholder="粘贴网易云 / QQ 音乐 / 酷狗公开歌单链接或分享文案" style="min-width:420px">
+        <button class="btn primary" id="btnImpLink">解析链接</button>
+        <button class="btn" id="btnImpTemplate">下载 CSV 模板</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input type="file" id="impFile" accept=".csv,.m3u,.m3u8,.txt">
+        <span class="muted">或直接粘贴清单文本（CSV / M3U / M3U8 / TXT）：</span>
+      </div>
+      <textarea id="impText" placeholder="歌名,歌手,专辑,时长&#10;晴天,周杰伦,叶惠美,269"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn primary" id="btnImpParse">解析清单</button>
+        <button class="btn" id="btnImpMatch">开始匹配</button>
+        <button class="btn primary" id="btnImpAdd">加入下载队列</button>
+        <span class="muted" id="impInfo">支持 CSV / M3U / M3U8 / TXT，自动识别 UTF-8 / GBK</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:30px"></th><th>清单曲目</th><th>匹配度</th><th>匹配结果（可下拉改选）</th><th>平台</th><th>格式</th><th>大小</th></tr></thead>
+          <tbody id="impBody"><tr><td colspan="7" class="muted">先解析清单或歌单链接</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 音乐库 -->
+  <section class="panel" id="panel-library">
+    <div class="card">
+      <div class="row">
+        <label class="muted">目录（相对下载目录，留空=全部） <input type="text" id="libDir" placeholder=""></label>
+        <button class="btn primary" id="btnLibScan">扫描</button>
+        <button class="btn" id="btnLibHealth">体检</button>
+        <button class="btn danger" id="btnLibDedupe">回收所选重复项</button>
+        <span class="muted" id="libInfo">只读扫描，不改动文件；回收移到 .recycle/日期/ 目录</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:30px"></th><th>曲目</th><th>文件</th><th>音质</th><th>大小</th><th>时长</th><th>状态</th></tr></thead>
+          <tbody id="libBody"><tr><td colspan="7" class="muted">先点「扫描」</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" id="healthCard" style="display:none">
+      <div class="row"><strong>体检结果</strong><span class="muted" id="healthInfo"></span></div>
+      <div class="tbl-wrap" style="margin-top:8px; max-height:36vh">
+        <table>
+          <thead><tr><th>曲目</th><th>级别</th><th>问题</th><th>说明</th><th>文件</th></tr></thead>
+          <tbody id="healthBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 文件 -->
+  <section class="panel" id="panel-files">
+    <div class="card">
+      <div class="row">
+        <button class="btn" id="btnFilesRefresh">刷新</button>
+        <span class="muted" id="filesInfo"></span>
+      </div>
+      <audio id="player" controls style="width:100%; margin-top:8px"></audio>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>文件名</th><th>格式</th><th>大小</th><th>操作</th></tr></thead>
+          <tbody id="filesBody"><tr><td colspan="4" class="muted">还没有文件</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section class="panel" id="panel-settings">
+    <div class="card">
+      <div class="kv">
+        <span class="muted">下载目录</span><span id="setOutdir" class="muted"></span>
+        <span class="muted">搜索音源</span><span id="setSrcs"></span>
+        <span class="muted">每源条数</span><span><input type="number" id="setLimit" min="5" max="50"></span>
+        <span class="muted">下载文件名顺序</span><span>
+          <select id="setNameOrder"><option value="name_artist">歌名 - 歌手</option><option value="artist_name">歌手 - 歌名</option></select>
+        </span>
+        <span class="muted">目录模板</span><span><input type="text" id="setPathTpl" style="min-width:420px" placeholder="留空=平铺；如 {artist}/{album}"></span>
+        <span class="muted">文件名模板</span><span><input type="text" id="setNameTpl" style="min-width:420px" placeholder="留空=默认；如 {title} - {artist}"></span>
+        <span class="muted">同名冲突</span><span>
+          <select id="setConflict"><option value="skip">跳过</option><option value="rename">加序号</option><option value="overwrite">覆盖</option></select>
+        </span>
+        <span class="muted">附带下载</span><span>
+          <label><input type="checkbox" id="setLyric"> 歌词</label>
+          <label><input type="checkbox" id="setCover"> 封面</label>
+          <label><input type="checkbox" id="setEmbed"> 内嵌封面/歌词</label>
+        </span>
+        <span></span><span><button class="btn primary" id="btnSetSave">保存设置</button></span>
+      </div>
+      <div class="muted" style="margin-top:10px">模板变量：{title} {artist} {album} {platform} {playlist} {ext} {track} {quality}</div>
+    </div>
+  </section>
+</main>
+<div class="statusbar"><span id="sbMsg">就绪</span><span id="sbTask"></span></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const S = { rows: [], checked: new Set(), imp: [], tasksTimer: null, sources: [], settings: null };
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmtBytes(n) { n = Number(n)||0; if (n < 1024) return n + ' B'; if (n < 1048576) return (n/1024).toFixed(1) + ' KB'; if (n < 1073741824) return (n/1048576).toFixed(2) + ' MB'; return (n/1073741824).toFixed(2) + ' GB'; }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 3200); }
+function setMsg(s) { $('sbMsg').textContent = s; }
+function srcName(id) { const f = S.sources.find(x => x.id === id); return f ? f.name : (id || '-'); }
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = { ok: false, error: 'HTTP ' + res.status }; }
+  if (!res.ok && data && data.ok === undefined) data.ok = false;
+  return data;
+}
+function post(path, body) {
+  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+}
+
+// ===== tab =====
+document.querySelectorAll('#nav button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#nav button').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    $('panel-' + b.dataset.tab).classList.add('active');
+    if (b.dataset.tab === 'tasks') loadTasks();
+    if (b.dataset.tab === 'history') loadHistory();
+    if (b.dataset.tab === 'files') loadFiles();
+    if (b.dataset.tab === 'settings') loadSettings();
+  };
+});
+
+// ===== 初始化 =====
+async function init() {
+  const c = await api('/api/config');
+  if (!c.ok) { toast('连接服务失败'); return; }
+  $('ver').textContent = 'v' + c.version + ' · 免登录';
+  S.sources = c.sources;
+  S.settings = c.settings;
+  const avail = c.sources.filter(s => s.available);
+  const chosen = new Set(c.settings.sources || []);
+  $('searchSrcs').innerHTML = avail.map(s => `<label style="margin-right:8px"><input type="checkbox" data-src="${esc(s.id)}" ${chosen.has(s.id) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('');
+  $('sLimit').value = c.settings.limit || 20;
+  $('setSrcs').innerHTML = avail.map(s => `<label style="margin-right:8px"><input type="checkbox" data-ssrc="${esc(s.id)}" ${chosen.has(s.id) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('');
+  $('setOutdir').textContent = c.settings.outdir;
+  $('setLimit').value = c.settings.limit || 20;
+  $('setNameOrder').value = c.settings.nameorder || 'name_artist';
+  $('setPathTpl').value = c.settings.pathTpl || '';
+  $('setNameTpl').value = c.settings.nameTpl || '';
+  $('setConflict').value = c.settings.conflict || 'skip';
+  $('setLyric').checked = !!c.settings.lyric;
+  $('setCover').checked = !!c.settings.cover;
+  $('setEmbed').checked = !!c.settings.embed;
+  setInterval(pollTasks, 1000);
+}
+
+// ===== 搜索 =====
+function pickedSrcs() {
+  return Array.from(document.querySelectorAll('#searchSrcs input:checked')).map(x => x.dataset.src);
+}
+async function doSearch() {
+  const q = $('q').value.trim();
+  if (!q) { toast('请输入关键词'); return; }
+  $('searchInfo').textContent = '搜索中…';
+  $('btnSearch').disabled = true;
+  const srcs = pickedSrcs().join(',');
+  const limit = $('sLimit').value || 20;
+  const d = await api('/api/search?q=' + encodeURIComponent(q) + '&limit=' + encodeURIComponent(limit) + '&srcs=' + encodeURIComponent(srcs));
+  $('btnSearch').disabled = false;
+  if (!d.ok) { $('searchInfo').textContent = d.error || '搜索失败'; return; }
+  S.rows = d.rows || []; S.checked = new Set();
+  $('searchInfo').textContent = '共 ' + S.rows.length + ' 条结果（' + (d.took / 1000).toFixed(1) + ' 秒）';
+  renderSearch();
+}
+function renderSearch() {
+  const tb = $('searchBody');
+  if (!S.rows.length) { tb.innerHTML = '<tr><td colspan="9" class="muted">没有结果</td></tr>'; return; }
+  tb.innerHTML = S.rows.map((r, i) => `<tr>
+    <td><input type="checkbox" data-i="${i}" ${S.checked.has(i) ? 'checked' : ''}></td>
+    <td>${esc(r.name)}</td><td>${esc(r.artist)}</td><td>${esc(r.album)}</td><td>${esc(r.duration)}</td>
+    <td>${esc(r.ext)}</td><td>${esc(r.sizetext)}</td><td>${esc(srcName(r.src))}</td>
+    <td><button class="btn" data-dl="${i}">下载</button></td></tr>`).join('');
+  tb.querySelectorAll('input[type=checkbox]').forEach(c => c.onchange = () => { const i = +c.dataset.i; if (c.checked) S.checked.add(i); else S.checked.delete(i); });
+  tb.querySelectorAll('button[data-dl]').forEach(b => b.onclick = () => downloadItems([S.rows[+b.dataset.dl]]));
+}
+async function downloadItems(items, force) {
+  if (!items.length) { toast('没有选择歌曲'); return; }
+  const d = await post('/api/download', { items, force: !!force });
+  if (!d.ok) { toast(d.error || '加入下载失败'); return; }
+  let m = '已加入下载队列 ' + d.added + ' 首';
+  if (d.skipped) m += '（跳过已下载过 ' + d.skipped + ' 首；如需重下请到历史页删除对应记录或在历史里点重下）';
+  toast(m); setMsg(m);
+  pollTasks();
+}
+
+// ===== 任务 =====
+function pctOf(t) {
+  const st = t.status || '';
+  if (st === '完成') return 100;
+  if (st.indexOf('失败') === 0 || st === '已取消') return 100;
+  if (!t.exp || t.exp <= 0) return 0;
+  return Math.min(100, Math.round(t.got * 100 / t.exp));
+}
+async function pollTasks() {
+  const d = await api('/api/tasks');
+  if (!d.ok) return;
+  const tasks = d.tasks || [];
+  const running = tasks.filter(t => t.status === '等待中' || t.status === '下载中…' || t.status === '取直链…').length;
+  $('taskBadge').textContent = running ? '(' + running + ')' : '';
+  $('sbTask').textContent = d.running ? ('下载中：' + running + ' 首未完成' + (d.pending ? '，排队 ' + d.pending + ' 首' : '')) : '';
+  if ($('panel-tasks').classList.contains('active')) renderTasks(tasks, d);
+}
+function renderTasks(tasks, d) {
+  $('taskInfo').textContent = (d.running ? '正在下载' : '空闲') + ' · 共 ' + tasks.length + ' 条任务';
+  const tb = $('taskBody');
+  if (!tasks.length) { tb.innerHTML = '<tr><td colspan="7" class="muted">还没有下载任务</td></tr>'; return; }
+  tb.innerHTML = tasks.slice().reverse().map(t => {
+    const p = pctOf(t);
+    const cls = t.status === '完成' ? 'ok' : (t.status.indexOf('失败') === 0 ? 'bad' : '');
+    return `<tr><td>${t.id}</td><td>${esc(t.name)}</td><td>${esc(t.artist)}</td><td>${esc(srcName(t.src))}</td>
+      <td><span class="tag ${cls}">${esc(t.status)}</span></td>
+      <td><span class="bar"><i style="width:${p}%"></i></span> <span class="muted">${p}%</span></td>
+      <td>${esc(t.sizetext || fmtBytes(t.exp))}</td></tr>`;
+  }).join('');
+}
+async function loadTasks() { const d = await api('/api/tasks'); if (d.ok) renderTasks(d.tasks || [], d); }
+
+// ===== 历史 =====
+async function loadHistory() {
+  const f = $('histFilter').value;
+  const d = await api('/api/history?filter=' + encodeURIComponent(f));
+  if (!d.ok) return;
+  const recs = d.records || [];
+  $('histInfo').textContent = '显示 ' + recs.length + ' 条记录';
+  const tb = $('histBody');
+  if (!recs.length) { tb.innerHTML = '<tr><td colspan="7" class="muted">没有记录</td></tr>'; return; }
+  tb.innerHTML = recs.map(r => {
+    const cls = r.status.indexOf('完成') >= 0 ? 'ok' : (r.status.indexOf('失败') >= 0 ? 'bad' : '');
+    const canRetry = r.status.indexOf('失败') >= 0 || r.status.indexOf('取消') >= 0;
+    return `<tr><td>${esc(r.label)}</td><td>${esc(r.ext)}</td><td>${esc(r.size)}</td>
+      <td><span class="tag ${cls}">${esc(r.status)}</span></td><td>${esc(r.time)}</td><td>${esc(srcName(r.src))}</td>
+      <td>${canRetry ? `<button class="btn" data-hretry="${r.index}">重下</button>` : ''}
+          <button class="btn danger" data-hdel="${r.index}">删除</button></td></tr>`;
+  }).join('');
+  tb.querySelectorAll('button[data-hretry]').forEach(b => b.onclick = async () => {
+    const d2 = await post('/api/history/retry', { index: +b.dataset.hretry });
+    toast(d2.ok ? '已重新加入下载队列' : '无法重下');
+    pollTasks();
+  });
+  tb.querySelectorAll('button[data-hdel]').forEach(b => b.onclick = async () => {
+    if (!confirm('删除这条历史记录？（不会删除已下载文件）')) return;
+    await post('/api/history/delete', { index: +b.dataset.hdel });
+    loadHistory();
+  });
+}
+
+// ===== 导入 =====
+function impRowsFromList(rows, playlist) {
+  S.imp = rows.map(r => ({ ...r, cands: [], pick: 0, checked: true, playlist: playlist || '' }));
+  renderImp();
+}
+function renderImp() {
+  const tb = $('impBody');
+  if (!S.imp.length) { tb.innerHTML = '<tr><td colspan="7" class="muted">还没有清单行</td></tr>'; return; }
+  tb.innerHTML = S.imp.map((it, i) => {
+    const c = it.cands && it.cands[it.pick] ? it.cands[it.pick] : null;
+    let sel = '';
+    if (it.cands && it.cands.length) {
+      sel = `<select class="sel" data-pick="${i}">` + it.cands.map((x, k) =>
+        `<option value="${k}" ${k === it.pick ? 'selected' : ''}>${x.pct}% · ${esc(x.name)} - ${esc(x.artist)} · ${esc(srcName(x.src))} · ${esc(x.ext)} ${esc(x.sizetext)}</option>`).join('') + '</select>';
+    } else sel = '<span class="muted">未匹配</span>';
+    const pct = it.top == null ? '—' : (it.top + '%');
+    const cls = it.top >= 85 ? 'ok' : (it.top >= 50 ? '' : 'bad');
+    return `<tr><td><input type="checkbox" data-imp="${i}" ${it.checked ? 'checked' : ''}></td>
+      <td>${esc(it.title)}${it.artist ? ' - ' + esc(it.artist) : ''}</td>
+      <td><span class="tag ${cls}">${pct}</span></td>
+      <td>${sel}</td><td>${c ? esc(srcName(c.src)) : '—'}</td><td>${c ? esc(c.ext) : '—'}</td><td>${c ? esc(c.sizetext) : '—'}</td></tr>`;
+  }).join('');
+  tb.querySelectorAll('input[data-imp]').forEach(cb => cb.onchange = () => { S.imp[+cb.dataset.imp].checked = cb.checked; });
+  tb.querySelectorAll('select[data-pick]').forEach(sel => sel.onchange = () => {
+    const it = S.imp[+sel.dataset.pick]; it.pick = +sel.value;
+    const c = it.cands[it.pick]; it.top = c ? c.pct : it.top;
+    renderImp();
+  });
+}
+async function impParse() {
+  const text = $('impText').value;
+  if (!text.trim()) { toast('请粘贴清单文本或选择文件'); return; }
+  const d = await post('/api/import/parse', { text, name: (window._impFileName || 'import.csv') });
+  if (!d.ok) { toast(d.error || '解析失败'); return; }
+  impRowsFromList(d.rows || []);
+  $('impInfo').textContent = '已解析 ' + S.imp.length + ' 首（可继续点「开始匹配」）';
+}
+async function impLink() {
+  const url = $('impLink').value.trim();
+  if (!url) { toast('请粘贴歌单链接'); return; }
+  $('impInfo').textContent = '正在解析歌单链接…';
+  const d = await post('/api/import/link', { url });
+  if (!d.ok) { $('impInfo').textContent = d.error || '解析失败'; toast(d.error || '解析失败'); return; }
+  impRowsFromList(d.rows || [], d.name);
+  $('impInfo').textContent = '已解析歌单「' + (d.name || '') + '」共 ' + S.imp.length + ' 首';
+}
+async function impMatch() {
+  if (!S.imp.length) { toast('先解析清单'); return; }
+  if (S.imp.length > 80) { toast('一次最多匹配 80 行，请分批'); return; }
+  $('impInfo').textContent = '正在匹配 ' + S.imp.length + ' 首，请稍候…';
+  $('btnImpMatch').disabled = true;
+  const d = await post('/api/import/match', { items: S.imp.map(x => ({ title: x.title, artist: x.artist, album: x.album, duration: x.duration, platform: x.platform, platform_id: x.platform_id })) });
+  $('btnImpMatch').disabled = false;
+  if (!d.ok) { $('impInfo').textContent = d.error || '匹配失败'; return; }
+  const rows = d.rows || [];
+  for (let i = 0; i < S.imp.length && i < rows.length; i++) {
+    S.imp[i].cands = rows[i].cands || [];
+    S.imp[i].top = rows[i].top;
+    S.imp[i].pick = 0;
+    S.imp[i].checked = (rows[i].top >= 85);
+  }
+  $('impInfo').textContent = '匹配完成（≥85% 已自动勾选，其余请人工确认）';
+  renderImp();
+}
+async function impAdd() {
+  const items = [];
+  S.imp.forEach(it => {
+    if (!it.checked) return;
+    const c = it.cands && it.cands[it.pick];
+    if (!c) return;
+    items.push({ id: c.id, name: c.name, artist: c.artist, album: c.album, duration: c.duration, ext: c.ext, sizetext: c.sizetext, bytes: c.bytes, src: c.src, url: c.url, cover: c.cover, playlist: it.playlist || '' });
+  });
+  if (!items.length) { toast('没有可加入的已匹配歌曲（请先匹配并勾选）'); return; }
+  downloadItems(items);
+}
+
+// ===== 音乐库 =====
+let libRows = [];
+async function libScan() {
+  $('libInfo').textContent = '扫描中…';
+  const d = await api('/api/library?dir=' + encodeURIComponent($('libDir').value.trim()));
+  if (!d.ok) { $('libInfo').textContent = d.error || '扫描失败'; return; }
+  libRows = d.rows || [];
+  $('libInfo').textContent = '共 ' + libRows.length + ' 个音频文件（只读）';
+  const tb = $('libBody');
+  if (!libRows.length) { tb.innerHTML = '<tr><td colspan="7" class="muted">没有找到音频文件</td></tr>'; return; }
+  tb.innerHTML = libRows.map((r, i) => {
+    const dup = r.key && libRows.filter(x => x.key === r.key).length > 1;
+    const st = dup ? (r.keep ? '<span class="tag ok">重复组 · 建议保留</span>' : '<span class="tag bad">重复组 · 可回收</span>') : '<span class="tag ok">正常</span>';
+    return `<tr><td><input type="checkbox" data-lib="${i}"></td><td>${esc(r.title)} - ${esc(r.artist)}</td>
+      <td>${esc(r.name)}</td><td>${esc(r.quality)}</td><td>${esc(r.sizetext)}</td><td>${r.duration || '—'}</td><td>${st}</td></tr>`;
+  }).join('');
+}
+async function libHealth() {
+  $('healthCard').style.display = 'block';
+  $('healthInfo').textContent = '检查中…';
+  const d = await post('/api/library/health', { dir: $('libDir').value.trim() });
+  if (!d.ok) { $('healthInfo').textContent = d.error || '检查失败'; return; }
+  const issues = d.issues || [];
+  $('healthInfo').textContent = '共 ' + issues.length + ' 条提示';
+  const tb = $('healthBody');
+  if (!issues.length) { tb.innerHTML = '<tr><td colspan="5" class="muted">没有发现问题</td></tr>'; return; }
+  tb.innerHTML = issues.map(x => `<tr><td>${esc(x.song)}</td><td>${esc(x.level)}</td><td>${esc(x.issue)}</td><td>${esc(x.detail)}</td><td class="muted">${esc(x.path)}</td></tr>`).join('');
+}
+async function libDedupe() {
+  const sel = Array.from(document.querySelectorAll('input[data-lib]:checked')).map(c => libRows[+c.dataset.lib].path);
+  if (!sel.length) { toast('先勾选要回收的重复文件'); return; }
+  if (!confirm('将把勾选的 ' + sel.length + ' 个文件移到 .recycle 目录（可恢复），确定？')) return;
+  const d = await post('/api/library/dedupe', { dir: $('libDir').value.trim(), paths: sel });
+  if (!d.ok) { toast(d.error || '操作失败'); return; }
+  const okN = (d.results || []).filter(x => x.ok).length;
+  toast('已回收 ' + okN + ' 个文件');
+  libScan();
+}
+
+// ===== 文件 =====
+async function loadFiles() {
+  const d = await api('/api/files');
+  if (!d.ok) return;
+  const fs = d.files || [];
+  $('filesInfo').textContent = '下载目录：' + d.root + ' · 共 ' + fs.length + ' 个文件';
+  const tb = $('filesBody');
+  if (!fs.length) { tb.innerHTML = '<tr><td colspan="4" class="muted">还没有文件</td></tr>'; return; }
+  tb.innerHTML = fs.map((f, i) => `<tr><td>${esc(f.name)}</td><td>${esc(f.ext)}</td><td>${esc(f.sizetext)}</td>
+    <td><button class="btn" data-play="${i}">播放</button> <a class="btn" href="/api/file?rel=${encodeURIComponent(f.rel)}" download>下载</a>
+    <button class="btn danger" data-fdel="${i}">删除</button></td></tr>`).join('');
+  tb.querySelectorAll('button[data-play]').forEach(b => b.onclick = () => {
+    const f = fs[+b.dataset.play];
+    $('player').src = '/api/file?rel=' + encodeURIComponent(f.rel);
+    $('player').play().catch(() => {});
+  });
+  tb.querySelectorAll('button[data-fdel]').forEach(b => b.onclick = async () => {
+    const f = fs[+b.dataset.fdel];
+    if (!confirm('删除文件 ' + f.name + '？（同名 .lrc 一起删除）')) return;
+    await post('/api/files/delete', { rel: f.rel });
+    loadFiles();
+  });
+}
+
+// ===== 设置 =====
+async function loadSettings() {
+  const d = await api('/api/settings');
+  if (!d.ok) return;
+  const s = d.settings; S.settings = s;
+  $('setOutdir').textContent = s.outdir;
+  $('setLimit').value = s.limit || 20;
+  $('setNameOrder').value = s.nameorder || 'name_artist';
+  $('setPathTpl').value = s.pathTpl || '';
+  $('setNameTpl').value = s.nameTpl || '';
+  $('setConflict').value = s.conflict || 'skip';
+  $('setLyric').checked = !!s.lyric; $('setCover').checked = !!s.cover; $('setEmbed').checked = !!s.embed;
+  const chosen = new Set(s.sources || []);
+  document.querySelectorAll('#setSrcs input').forEach(c => c.checked = chosen.has(c.dataset.ssrc));
+}
+async function saveSettings() {
+  const srcs = Array.from(document.querySelectorAll('#setSrcs input:checked')).map(x => x.dataset.ssrc);
+  const body = {
+    sources: srcs, limit: +$('setLimit').value || 20, nameorder: $('setNameOrder').value,
+    pathTpl: $('setPathTpl').value, nameTpl: $('setNameTpl').value, conflict: $('setConflict').value,
+    lyric: $('setLyric').checked, cover: $('setCover').checked, embed: $('setEmbed').checked
+  };
+  const d = await post('/api/settings', body);
+  toast(d.ok ? '设置已保存' : '保存失败');
+  if (d.ok) {
+    const chosen = new Set(srcs);
+    document.querySelectorAll('#searchSrcs input').forEach(c => c.checked = chosen.has(c.dataset.src));
+  }
+}
+
+// ===== 事件绑定 =====
+$('btnSearch').onclick = doSearch;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+$('btnCheckAll').onclick = () => { S.checked = new Set(S.rows.map((_, i) => i)); renderSearch(); };
+$('btnUncheckAll').onclick = () => { S.checked = new Set(); renderSearch(); };
+$('btnDlChecked').onclick = () => downloadItems(Array.from(S.checked).map(i => S.rows[i]).filter(Boolean));
+$('btnCancel').onclick = async () => { await post('/api/tasks/cancel'); toast('已发送取消'); pollTasks(); };
+$('btnClearDone').onclick = async () => { await post('/api/tasks/clear'); pollTasks(); };
+$('histFilter').onchange = loadHistory;
+$('btnHistRefresh').onclick = loadHistory;
+$('btnHistClear').onclick = async () => { if (!confirm('清空全部历史记录？（不会删除文件）')) return; await post('/api/history/clear'); loadHistory(); };
+$('btnHistRetryFail').onclick = async () => { const d = await post('/api/history/retry', {}); toast(d.ok ? '已重新加入 ' + d.added + ' 首' : '没有失败记录'); pollTasks(); };
+$('btnImpParse').onclick = impParse;
+$('btnImpLink').onclick = impLink;
+$('btnImpMatch').onclick = impMatch;
+$('btnImpAdd').onclick = impAdd;
+$('btnImpTemplate').onclick = () => { location.href = '/api/template?kind=csv'; };
+$('impFile').onchange = (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  window._impFileName = f.name;
+  const rd = new FileReader();
+  rd.onload = () => { $('impText').value = rd.result; };
+  rd.readAsText(f, 'utf-8');
+};
+$('btnLibScan').onclick = libScan;
+$('btnLibHealth').onclick = libHealth;
+$('btnLibDedupe').onclick = libDedupe;
+$('btnFilesRefresh').onclick = loadFiles;
+$('btnSetSave').onclick = saveSettings;
+
+init();
+pollTasks();
+</script>
+</body>
+</html>

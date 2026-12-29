@@ -1,0 +1,386 @@
+// app.leno — LenoMusic-Web 服务入口（LenoHTTP 单线程 + 后台下载线程）
+//
+// 接口（全部 JSON，除静态页面与 /api/file 音频下载）：
+//   GET  /api/health            健康检查
+//   GET  /api/config            版本 / 音源 / 设置
+//   GET  /api/search            关键词搜索（多音源）
+//   POST /api/download          加入下载队列（去重）
+//   GET  /api/tasks             任务列表与进度
+//   POST /api/tasks/cancel      取消当前下载
+//   POST /api/tasks/clear       清除已完成任务
+//   GET  /api/history           下载历史（filter=all|ok|fail|cancel）
+//   POST /api/history/clear     清空历史
+//   POST /api/history/delete    删除一条历史
+//   POST /api/history/retry     重下失败项（index 指定一条；不传则全部失败项）
+//   GET  /api/settings          读取设置
+//   POST /api/settings          保存设置
+//   GET  /api/files             列出下载目录文件
+//   POST /api/files/delete      删除下载目录内文件
+//   GET  /api/file              下载 / 播放文件（rel=）
+//   GET  /api/library           扫描音乐库（dir=）
+//   POST /api/library/health    音乐库体检
+//   POST /api/library/dedupe    重复项移到 .recycle
+//   POST /api/import/parse      解析清单文本（CSV / M3U / M3U8 / TXT）
+//   POST /api/import/link       解析公开歌单链接
+//   POST /api/import/match      批量匹配（打分）
+import "HTTP" as http
+import jsons
+import dirs
+import files
+import strings
+import times
+import "./state.leno" as st
+import "../core/dl_history.leno" as hist
+import "../core/import_list.leno" as il
+import "../core/import_row.leno" as ir
+import "../core/import_match.leno" as im
+import "../core/playlist_link.leno" as pl
+import "../core/songrow.leno" as srow
+import "../core/dl_engine.leno" as eng
+
+// ==================== 小工具 ====================
+func req_json(Dict req): Dict {
+    string raw = _str(req["body"])
+    if raw.trim() == "" { return {} }
+    try {
+        var v = jsons.decode(raw)
+        if v is Dict => d { return d }
+        return {}
+    } catch e {
+        return {}
+    }
+}
+
+func items_from(Dict body): Array[Dict] {
+    Array[Dict] out = []
+    var arr = body.get("items", [])
+    if arr is Array => a0 {
+        for a0 to it {
+            if it is Dict => d { out.add(d) }
+        }
+    }
+    return out
+}
+
+func str_list(any v): Array[string] {
+    Array[string] out = []
+    if v is Array => a0 {
+        for a0 to x {
+            string s = _str(x).trim()
+            if s != "" { out.add(s) }
+        }
+    }
+    return out
+}
+
+func bad(string msg): Dict {
+    return http.jsonStatus(400, {ok: false, error: msg})
+}
+
+// ==================== 接口 ====================
+func h_health(Dict req): Dict {
+    return http.json({ok: true, name: "LenoMusic-Web", version: st.APP_VERSION})
+}
+
+func h_config(Dict req): Dict {
+    Array[Dict] srcs = []
+    for eng.sources() to s {
+        srcs.add({id: s[0], name: s[1], available: s[2] == "1", desc: s[3]})
+    }
+    return http.json({ok: true, version: st.APP_VERSION, sources: srcs, settings: st.settings_dict()})
+}
+
+func h_search(Dict req): Dict {
+    string q = http.query(req, "q", "").trim()
+    if q == "" { return bad("缺少关键词 q") }
+    int limit = http.queryInt(req, "limit", 0)
+    Dict s = st.settings_dict()
+    Array[string] srcs = []
+    string srcParam = http.query(req, "srcs", "")
+    if srcParam != "" {
+        for srcParam.split(",") to x {
+            string one = _str(x).trim()
+            if one != "" { srcs.add(one) }
+        }
+    } else {
+        srcs = str_list(s.get("sources", []))
+    }
+    if srcs.len() == 0 { srcs = st.default_sources() }
+    if limit <= 0 { limit = _int(s.get("limit", 20)) }
+    int t0 = _int(times.ms())
+    Array[Array[string]] rows = st.search_rows(q, srcs, limit)
+    Array[Dict] out = []
+    for rows to r { out.add(st.row_dict(r)) }
+    return http.json({ok: true, rows: out, took: _int(times.ms()) - t0})
+}
+
+func h_download(Dict req): Dict {
+    Dict body = req_json(req)
+    Array[Dict] items = items_from(body)
+    if items.len() == 0 { return bad("没有要下载的歌曲") }
+    bool force = false
+    var fv = body.get("force", false)
+    if fv is bool { force = fv as bool }
+    Array[int] r = st.enqueue(items, force)
+    return http.json({ok: true, added: r[0], skipped: r[1]})
+}
+
+func h_tasks(Dict req): Dict {
+    return http.json({ok: true, running: st.is_running(), pending: st.pending_count(), tasks: st.tasks_dict()})
+}
+
+func h_tasks_cancel(Dict req): Dict {
+    st.cancel_all()
+    return http.json({ok: true})
+}
+
+func h_tasks_clear(Dict req): Dict {
+    int n = st.clear_finished_tasks()
+    return http.json({ok: true, cleared: n, running: st.is_running()})
+}
+
+func h_history(Dict req): Dict {
+    string filter = http.query(req, "filter", "all")
+    return http.json({ok: true, records: st.history_dict(filter)})
+}
+
+func h_history_clear(Dict req): Dict {
+    bool ok = hist.clear()
+    return http.json({ok: ok})
+}
+
+func h_history_delete(Dict req): Dict {
+    Dict body = req_json(req)
+    int idx = _int(body.get("index", -1))
+    bool ok = hist.remove_at(idx)
+    return http.json({ok: ok})
+}
+
+func h_history_retry(Dict req): Dict {
+    Dict body = req_json(req)
+    int idx = _int(body.get("index", -1))
+    if idx >= 0 {
+        int n = st.retry_history(idx)
+        return http.json({ok: n > 0, added: n})
+    }
+    Array[Array[string]] recs = hist.load()
+    int added = 0
+    int i = 0
+    while i < recs.len() {
+        if strings.has(hist.hstatus(recs[i]), "失败") {
+            added = added + st.retry_history(i)
+        }
+        i = i + 1
+    }
+    return http.json({ok: added > 0, added: added})
+}
+
+func h_settings_get(Dict req): Dict {
+    return http.json({ok: true, settings: st.settings_dict()})
+}
+
+func h_settings_save(Dict req): Dict {
+    Dict body = req_json(req)
+    bool ok = st.save_settings(body)
+    return http.json({ok: ok, settings: st.settings_dict()})
+}
+
+func h_files(Dict req): Dict {
+    string dir = http.query(req, "dir", "")
+    return http.json({ok: true, root: st.out_dir(), dir: dir, files: st.list_files(dir)})
+}
+
+func h_files_delete(Dict req): Dict {
+    Dict body = req_json(req)
+    string rel = _str(body.get("rel", ""))
+    if rel == "" { return bad("缺少 rel") }
+    bool ok = st.delete_file(rel)
+    return http.json({ok: ok})
+}
+
+func ctype_of(string name): string {
+    string low = name.to_lower()
+    if low.ends_with(".mp3") { return "audio/mpeg" }
+    if low.ends_with(".flac") { return "audio/flac" }
+    if low.ends_with(".m4a") or low.ends_with(".aac") { return "audio/mp4" }
+    if low.ends_with(".wav") { return "audio/wav" }
+    if low.ends_with(".ogg") or low.ends_with(".opus") { return "audio/ogg" }
+    if low.ends_with(".lrc") or low.ends_with(".txt") { return "text/plain; charset=utf-8" }
+    if low.ends_with(".jpg") or low.ends_with(".jpeg") { return "image/jpeg" }
+    if low.ends_with(".png") { return "image/png" }
+    return "application/octet-stream"
+}
+
+func h_file(Dict req): Dict {
+    string rel = http.query(req, "rel", "")
+    string data = st.read_file(rel)
+    if data == "" { return http.notFound() }
+    return http.bytes(data, ctype_of(rel))
+}
+
+func h_library(Dict req): Dict {
+    string dir = http.query(req, "dir", "")
+    Array[Array[string]] rows = st.lib_rows(dir)
+    Array[Dict] out = []
+    for rows to r { out.add(st.lib_row_dict(r)) }
+    return http.json({ok: true, dir: dir, rows: out})
+}
+
+func h_library_health(Dict req): Dict {
+    Dict body = req_json(req)
+    string dir = _str(body.get("dir", ""))
+    return http.json({ok: true, issues: st.lib_health(dir)})
+}
+
+func h_library_dedupe(Dict req): Dict {
+    Dict body = req_json(req)
+    string dir = _str(body.get("dir", ""))
+    Array[string] paths = str_list(body.get("paths", []))
+    if paths.len() == 0 { return bad("没有选择要回收的文件") }
+    return http.json({ok: true, results: st.lib_dedupe(dir, paths)})
+}
+
+func import_row_dict(Array[string] r): Dict {
+    return {
+        title: ir.ititle(r), artist: ir.iartist(r), album: ir.ialbum(r), duration: ir.iduration(r),
+        platform: ir.iplatform(r), platform_id: ir.iplatform_id(r), playlist: ir.iplaylist(r),
+        note: ir.inote(r), origin: ir.iorigin(r)
+    }
+}
+
+func h_import_parse(Dict req): Dict {
+    Dict body = req_json(req)
+    string text = _str(body.get("text", ""))
+    string name = _str(body.get("name", "import.csv"))
+    string fmt = _str(body.get("fmt", ""))
+    if text.trim() == "" { return bad("清单内容为空") }
+    Array[Array[string]] rows = []
+    try {
+        rows = il.parse_text(text, name, fmt)
+    } catch e {
+        return bad("解析失败：" + eng.errmsg(e))
+    }
+    rows = il.dedupe(rows)
+    Array[Dict] out = []
+    for rows to r { out.add(import_row_dict(r)) }
+    return http.json({ok: true, rows: out})
+}
+
+func h_import_link(Dict req): Dict {
+    Dict body = req_json(req)
+    string text = _str(body.get("url", "")).trim()
+    if text == "" { return bad("缺少歌单链接") }
+    pl.PlaylistResult pr = pl.fetch(text)
+    if not pr.ok { return http.jsonStatus(400, {ok: false, error: pr.error}) }
+    Array[Dict] out = []
+    for pr.rows to r { out.add(import_row_dict(r)) }
+    return http.json({ok: true, name: pr.name, platform: pr.platform, rows: out})
+}
+
+func h_import_match(Dict req): Dict {
+    Dict body = req_json(req)
+    Array[Dict] items = items_from(body)
+    if items.len() == 0 { return bad("没有要匹配的清单行") }
+    if items.len() > 80 { return bad("一次最多匹配 80 行，请分批") }
+    Dict s = st.settings_dict()
+    Array[string] srcs = str_list(body.get("srcs", []))
+    if srcs.len() == 0 { srcs = str_list(s.get("importSrcs", [])) }
+    if srcs.len() == 0 { srcs = ["kuwo", "netease", "kugou", "qq"] }
+    int limit = _int(body.get("limit", 0))
+    if limit <= 0 { limit = _int(s.get("importLimit", 10)) }
+    Array[Dict] out = []
+    for items to d {
+        string title = _str(d.get("title", ""))
+        string artist = _str(d.get("artist", ""))
+        string album = _str(d.get("album", ""))
+        string dur = _str(d.get("duration", ""))
+        string plat = _str(d.get("platform", ""))
+        string pid = _str(d.get("platform_id", ""))
+        Array[string] row = ir.mkrow(title, artist, album, dur, "", plat, pid, "", "", "")
+        Array[Array[string]] cands = []
+        try {
+            cands = im.match_row(row, srcs, limit)
+        } catch e {
+            cands = []
+        }
+        Array[Dict] cl = []
+        int k = 0
+        while k < cands.len() and k < 5 {
+            Array[string] c = cands[k]
+            cl.add({
+                pct: im.mr_pct(c), src: im.mr_src(c), id: im.mr_id(c), name: im.mr_name(c),
+                artist: im.mr_artist(c), album: im.mr_album(c), duration: im.mr_duration(c),
+                ext: im.mr_ext(c), sizetext: im.mr_sizetext(c), bytes: im.mr_bytes(c),
+                url: im.mr_url(c), cover: im.mr_cover(c)
+            })
+            k = k + 1
+        }
+        int top = -1
+        if cands.len() > 0 { top = im.mr_pct(cands[0]) }
+        out.add({title: title, artist: artist, album: album, top: top, cands: cl})
+    }
+    return http.json({ok: true, rows: out})
+}
+
+func h_template(Dict req): Dict {
+    string kind = http.query(req, "kind", "csv")
+    string t = il.template_csv()
+    string ct = "text/csv; charset=utf-8"
+    if kind == "m3u" { t = il.template_m3u(); ct = "audio/x-mpegurl; charset=utf-8" }
+    eif kind == "m3u8" { t = il.template_m3u8(); ct = "application/vnd.apple.mpegurl; charset=utf-8" }
+    eif kind == "txt" { t = il.template_txt(); ct = "text/plain; charset=utf-8" }
+    return http.bytes(t, ct)
+}
+
+// ==================== 启动 ====================
+func build_app(): Dict {
+    var app = http.newApp()
+    http.before(app, func(Dict req): any {
+        st.poll()
+        return null
+    })
+    http.get(app, "/api/health", h_health)
+    http.get(app, "/api/config", h_config)
+    http.get(app, "/api/search", h_search)
+    http.post(app, "/api/download", h_download)
+    http.get(app, "/api/tasks", h_tasks)
+    http.post(app, "/api/tasks/cancel", h_tasks_cancel)
+    http.post(app, "/api/tasks/clear", h_tasks_clear)
+    http.get(app, "/api/history", h_history)
+    http.post(app, "/api/history/clear", h_history_clear)
+    http.post(app, "/api/history/delete", h_history_delete)
+    http.post(app, "/api/history/retry", h_history_retry)
+    http.get(app, "/api/settings", h_settings_get)
+    http.post(app, "/api/settings", h_settings_save)
+    http.get(app, "/api/files", h_files)
+    http.post(app, "/api/files/delete", h_files_delete)
+    http.get(app, "/api/file", h_file)
+    http.get(app, "/api/library", h_library)
+    http.post(app, "/api/library/health", h_library_health)
+    http.post(app, "/api/library/dedupe", h_library_dedupe)
+    http.post(app, "/api/import/parse", h_import_parse)
+    http.post(app, "/api/import/link", h_import_link)
+    http.post(app, "/api/import/match", h_import_match)
+    http.get(app, "/api/template", h_template)
+    return app
+}
+
+main() {
+    st.ensure_dirs()
+    Array[string] args = _args()
+    int port = 8080
+    string pv = _env_or("PORT", "")
+    if pv != "" { port = _int(pv) }
+    if args.len() >= 1 { port = _int(args[0]) }
+    string host = _env_or("HOST", "0.0.0.0")
+    string pub = _env_or("LENOMUSIC_PUBLIC", "public")
+    if not dirs.exists(pub) {
+        string exe = _env_or("LENOMUSIC_PUBLIC", "")
+        if exe != "" { pub = exe }
+    }
+    var app = build_app()
+    if dirs.exists(pub) { http.static(app, "/", pub) }
+    print("[LenoMusic-Web] v" + st.APP_VERSION + " listening on http://" + host + ":" + _str(port)
+          + "  data=" + st.data_dir() + "  downloads=" + st.out_dir() + "\n")
+    http.serve(app, host, port)
+}

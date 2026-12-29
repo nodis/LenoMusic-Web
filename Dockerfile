@@ -1,0 +1,30 @@
+# LenoMusic-Web — 免登录音乐下载 Web 服务（Docker 镜像）
+# 基础：debian bookworm-slim（仅 amd64；二进制为 Linux x64 单文件）
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tini curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY dist/lenomusic-web-linux-x64 /app/lenomusic-web
+COPY public /app/public
+RUN chmod +x /app/lenomusic-web
+
+ENV PORT=8080 \
+    HOST=0.0.0.0 \
+    LENOMUSIC_PUBLIC=/app/public \
+    LENOMUSIC_DATA=/data \
+    LENOMUSIC_DOWNLOAD=/downloads \
+    XDG_CONFIG_HOME=/data \
+    TZ=Asia/Shanghai
+
+VOLUME ["/data", "/downloads"]
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/app/lenomusic-web"]

@@ -1,0 +1,725 @@
+// state.leno — LenoMusic-Web 运行时状态：配置 / 搜索 / 下载队列 / 历史 / 音乐库
+//
+// 设计：HTTP 服务单线程处理请求（LenoHTTP 单线程 serve）；下载在后台线程进行，
+//   下载线程只通过 Channel 发进度消息，主线程在每次请求前 poll() 排空并更新任务状态
+//   （Leno 的跨线程对象共享不安全，所以状态只留在主线程 ✓）
+import dirs
+import files
+import strings
+import jsons
+import threads
+import times
+import "../core/dl_engine.leno" as eng
+import "../core/songrow.leno" as srow
+import "../core/dl_history.leno" as hist
+import "../core/dl_settings.leno" as dlset
+import "../core/library.leno" as lib
+import "../core/dedupe.leno" as dd
+import "../core/import_match.leno" as im
+import "../core/import_row.leno" as ir
+import "../core/import_list.leno" as il
+import "../core/match_score.leno" as ms
+import "../core/name_template.leno" as ntpl
+
+export const string APP_VERSION = "0.1.0"
+
+// 任务行下标
+export const int T_ID = 0
+export const int T_NAME = 1
+export const int T_ARTIST = 2
+export const int T_SRC = 3
+export const int T_STATUS = 4
+export const int T_GOT = 5
+export const int T_EXP = 6
+export const int T_PATH = 7
+export const int T_ERR = 8
+export const int T_EXT = 9
+export const int T_SIZETEXT = 10
+
+// ==================== 路径 ====================
+export func data_dir(): string {
+    string d = _env_or("LENOMUSIC_DATA", "")
+    if d != "" { return d }
+    string base = _env_or("XDG_CONFIG_HOME", "")
+    if base == "" {
+        string home = _env_or("HOME", "")
+        if home == "" { base = _tmpdir() } else { base = dirs.join(home, ".config") }
+    }
+    return dirs.join(base, "LenoMusicWeb")
+}
+
+export func out_dir(): string {
+    string d = _env_or("LENOMUSIC_DOWNLOAD", "")
+    if d != "" { return d }
+    return dirs.join(data_dir(), "downloads")
+}
+
+export func ensure_dirs() {
+    try {
+        if not dirs.exists(out_dir()) { dirs.mkdir_p(out_dir()) }
+        if not dirs.exists(data_dir()) { dirs.mkdir_p(data_dir()) }
+    } catch e {
+        return
+    }
+}
+
+// 安全相对路径：不允许 .. 与绝对路径（音乐库/文件接口只允许访问下载目录之下）
+export func safe_rel(string p): string {
+    string s = p.replace("\\", "/").trim()
+    while s.len() > 0 and s.slice(0, 0) == "/" { s = s.slice(1, s.len() - 1) }
+    if s.find("..") >= 0 { return "" }
+    if s.find(":") >= 0 { return "" }
+    return s
+}
+
+// ==================== 配置 ====================
+export func settings_dict(): Dict {
+    dlset.DlSettings s = dlset.load()
+    Array[string] srcs = s.sources
+    if srcs.len() == 0 and not s.sourcesSet { srcs = default_sources() }
+    string out = s.outdir
+    if out == "" { out = out_dir() }
+    return {
+        outdir: out,
+        sources: srcs,
+        limit: s.limit,
+        workers: s.workers,
+        lyric: s.lyric,
+        cover: s.cover,
+        embed: s.embed,
+        nameorder: s.nameorder,
+        pathTpl: s.pathTpl,
+        nameTpl: s.nameTpl,
+        conflict: s.conflict,
+        importSrcs: s.importSrcs,
+        importLimit: s.importLimit
+    }
+}
+
+export func default_sources(): Array[string] {
+    Array[string] out = []
+    for eng.sources() to s {
+        if s[2] == "1" { out.add(s[0]) }
+    }
+    return out
+}
+
+export func all_sources(): Array[Array[string]] {
+    return eng.sources()
+}
+
+export func save_settings(Dict d): bool {
+    dlset.DlSettings s = dlset.load()
+    if d.has("outdir") { s.outdir = _str(d.get("outdir", "")) }
+    if d.has("limit") { s.limit = dlset.clamp_limit(_int(d.get("limit", 20))) }
+    if d.has("workers") { s.workers = dlset.clamp_workers(_int(d.get("workers", 4))) }
+    if d.has("lyric") { s.lyric = _bool(d.get("lyric", true)) }
+    if d.has("cover") { s.cover = _bool(d.get("cover", true)) }
+    if d.has("embed") { s.embed = _bool(d.get("embed", false)) }
+    if d.has("nameorder") { s.nameorder = dlset.clamp_nameorder(_str(d.get("nameorder", "name_artist"))) }
+    if d.has("pathTpl") { s.pathTpl = _str(d.get("pathTpl", "")) }
+    if d.has("nameTpl") { s.nameTpl = _str(d.get("nameTpl", "")) }
+    if d.has("conflict") { s.conflict = dlset.clamp_conflict(_str(d.get("conflict", "skip"))) }
+    if d.has("importLimit") { s.importLimit = dlset.clamp_import_limit(_int(d.get("importLimit", 10))) }
+    if d.has("sources") {
+        var arr = d.get("sources", [])
+        Array[string] list = []
+        if arr is Array => a0 {
+            for a0 to x { list.add(_str(x)) }
+        }
+        s.sources = list
+        s.sourcesSet = true
+    }
+    if d.has("importSrcs") {
+        var arr2 = d.get("importSrcs", [])
+        Array[string] list2 = []
+        if arr2 is Array => a2 {
+            for a2 to x2 { list2.add(_str(x2)) }
+        }
+        s.importSrcs = list2
+    }
+    return dlset.save(s)
+}
+
+func _bool(any v): bool {
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    string s = _str(v).to_lower()
+    return s == "true" or s == "1" or s == "yes"
+}
+
+// ==================== 搜索 ====================
+export func search_rows(string kw, Array[string] srcs, int limit): Array[Array[string]] {
+    Array[Array[string]] out = []
+    if kw.trim() == "" { return out }
+    if limit < 1 { limit = 10 }
+    if limit > 50 { limit = 50 }
+    for srcs to s0 {
+        string src = _str(s0)
+        Array[Array[string]] rows = []
+        try {
+            rows = eng.search_source(src, kw, limit, null)
+        } catch e {
+            rows = []
+        }
+        for rows to r { out.add(r) }
+    }
+    return out
+}
+
+export func row_dict(Array[string] r): Dict {
+    return {
+        id: srow.rowid(r),
+        name: srow.rowname(r),
+        artist: srow.rowartist(r),
+        album: srow.rowalbum(r),
+        duration: srow.rowduration(r),
+        ext: srow.rowext(r),
+        sizetext: srow.rowsizetext(r),
+        bytes: srow.rowbytes(r),
+        src: srow.rowsrc(r),
+        url: srow.rowurl(r),
+        cover: srow.rowcover(r),
+        playlist: srow.rowplaylist(r)
+    }
+}
+
+// ==================== 下载队列 ====================
+export struct WebState {
+    Array[Array[string]] tasks = []
+    int nextId = 1
+    Array[srow.SongRow] pendingJobs = []
+    Array[int] pendingIdx = []
+    Array[srow.SongRow] batchJobs = []
+    Array[int] batchIdx = []
+    bool running = false
+    Channel? ch = null
+    Channel? cmd = null
+    Thread? worker = null
+    Array[Array[string]] histBuf = []
+    bool cancelling = false
+}
+
+export var gState = new WebState()
+
+func task_row(srow.SongRow j): Array[string] {
+    Array[string] r = []
+    r.add(_str(gState.nextId))
+    gState.nextId = gState.nextId + 1
+    r.add(j.name)
+    r.add(j.artist)
+    r.add(j.src)
+    r.add("等待中")
+    r.add("0")
+    r.add(_str(j.bytes))
+    r.add("")
+    r.add("")
+    r.add(j.ext)
+    r.add(j.sizetext)
+    return r
+}
+
+// 入队：items 是前端 JSON 对象数组；返回 [加入数, 跳过数]
+export func enqueue(Array[Dict] items, bool force): Array[int] {
+    int added = 0
+    int skipped = 0
+    Array[Array[string]] recs = hist.load()
+    dd.HistoryIndex hidx = dd.build_index(recs)
+    Array[srow.SongRow] jobs = []
+    Array[int] idxs = []
+    for items to d {
+        srow.SongRow j = new srow.SongRow()
+        j.id = _str(d.get("id", ""))
+        j.name = _str(d.get("name", ""))
+        j.artist = _str(d.get("artist", ""))
+        j.album = _str(d.get("album", ""))
+        j.duration = _str(d.get("duration", ""))
+        j.ext = _str(d.get("ext", ""))
+        j.sizetext = _str(d.get("sizetext", ""))
+        j.bytes = _int(d.get("bytes", 0))
+        j.src = _str(d.get("src", ""))
+        j.url = _str(d.get("url", ""))
+        j.cover = _str(d.get("cover", ""))
+        j.playlist = _str(d.get("playlist", ""))
+        if j.name == "" { continue }
+        if not force and dd.index_hit(hidx, j.name, j.artist, j.src, j.id) != "" {
+            skipped = skipped + 1
+            continue
+        }
+        j.force = force
+        gState.tasks.add(task_row(j))
+        jobs.add(j)
+        idxs.add(gState.tasks.len() - 1)
+        added = added + 1
+    }
+    if jobs.len() > 0 {
+        int k = 0
+        while k < jobs.len() {
+            gState.pendingJobs.add(jobs[k])
+            gState.pendingIdx.add(idxs[k])
+            k = k + 1
+        }
+        start_batch()
+    }
+    return [added, skipped]
+}
+
+func web_dl_worker(Array[srow.SongRow] jobs, string outdir, Channel ch, Channel cmd, Array[string] flags): int {
+    try {
+        eng.dl_entry_shard(jobs, outdir, ch, cmd, flags, 0, 1, true)
+    } catch e {
+        ch.try_send(["fatal", "0", "0", "0", eng.errmsg(e)])
+    }
+    ch.try_send(["batch_done", "0", "0", "0", ""])
+    return 0
+}
+
+export func start_batch() {
+    if gState.running { return }
+    if gState.pendingJobs.len() == 0 { return }
+    gState.batchJobs = gState.pendingJobs
+    gState.batchIdx = gState.pendingIdx
+    gState.pendingJobs = []
+    gState.pendingIdx = []
+    gState.running = true
+    gState.cancelling = false
+    dlset.DlSettings s = dlset.load()
+    eng.set_templates(s.pathTpl, s.nameTpl, s.conflict)
+    eng.set_name_order(s.nameorder)
+    eng.set_lyric_mode(s.lyricmode)
+    Array[string] flags = []
+    if s.lyric { flags.add("lyric") }
+    if s.cover { flags.add("cover") }
+    if s.embed { flags.add("embed") }
+    string out = s.outdir
+    if out == "" { out = out_dir() }
+    try {
+        if not dirs.exists(out) { dirs.mkdir_p(out) }
+    } catch e {
+        print("[warn] 无法创建输出目录：" + eng.errmsg(e) + "\n")
+    }
+    gState.ch = threads.channel(16384)
+    gState.cmd = threads.channel(64)
+    gState.worker = threads.start(web_dl_worker, gState.batchJobs, out, gState.ch, gState.cmd, flags)
+}
+
+func task_by_idx(int batchIdx): int {
+    if batchIdx < 0 or batchIdx >= gState.batchIdx.len() { return -1 }
+    return gState.batchIdx[batchIdx]
+}
+
+func apply_msg(Array mv) {
+    string kind = _str(mv[0])
+    if kind == "batch_done" { return }
+    int idx = _int(mv[1])
+    int ti = task_by_idx(idx)
+    if kind == "resolve" {
+        if ti >= 0 { gState.tasks[ti][T_STATUS] = "取直链…" }
+    } eif kind == "start" {
+        if ti >= 0 {
+            gState.tasks[ti][T_STATUS] = "下载中…"
+            int e = _int(mv[3])
+            if e > 0 { gState.tasks[ti][T_EXP] = _str(e) }
+            gState.tasks[ti][T_PATH] = _str(mv[4])
+        }
+    } eif kind == "progress" {
+        if ti >= 0 {
+            gState.tasks[ti][T_GOT] = _str(_int(mv[2]))
+            int tot = _int(mv[3])
+            if tot > 0 { gState.tasks[ti][T_EXP] = _str(tot) }
+        }
+    } eif kind == "done" {
+        if ti >= 0 {
+            int gotb = _int(mv[2])
+            string outp = _str(mv[4])
+            if outp == "" { outp = gState.tasks[ti][T_PATH] }
+            gState.tasks[ti][T_STATUS] = "完成"
+            gState.tasks[ti][T_GOT] = _str(gotb)
+            if gotb > 0 { gState.tasks[ti][T_EXP] = _str(gotb) }
+            gState.tasks[ti][T_PATH] = outp
+            record_history(idx, ti, "完成", outp, gotb)
+        }
+    } eif kind == "fail" {
+        if ti >= 0 {
+            string reason = _str(mv[4])
+            gState.tasks[ti][T_STATUS] = "失败：" + reason
+            gState.tasks[ti][T_ERR] = reason
+            record_history(idx, ti, "失败：" + reason, gState.tasks[ti][T_PATH], -1)
+        }
+    } eif kind == "cancelled" {
+        if ti >= 0 {
+            gState.tasks[ti][T_STATUS] = "已取消"
+            record_history(idx, ti, "已取消", gState.tasks[ti][T_PATH], -1)
+        }
+        // 取消后批次里其余未开始的任务也标记为已取消
+        for gState.batchIdx to tk0 {
+            int tk = tk0
+            string st = gState.tasks[tk][T_STATUS]
+            if st == "等待中" or st == "取直链…" or st == "下载中…" {
+                gState.tasks[tk][T_STATUS] = "已取消"
+            }
+        }
+    } eif kind == "lyric" {
+        // 歌词落盘：状态保持（音频状态优先）
+    } eif kind == "fatal" {
+        string reason2 = _str(mv[4])
+        for gState.batchIdx to tk1 {
+            int tk2 = tk1
+            string st2 = gState.tasks[tk2][T_STATUS]
+            if st2 == "等待中" or st2 == "取直链…" or st2 == "下载中…" {
+                gState.tasks[tk2][T_STATUS] = "失败：" + reason2
+                gState.tasks[tk2][T_ERR] = reason2
+            }
+        }
+    }
+}
+
+func record_history(int batchIdx, int ti, string status, string path, int nbytes) {
+    if batchIdx < 0 or batchIdx >= gState.batchJobs.len() { return }
+    srow.SongRow j = gState.batchJobs[batchIdx]
+    string label = j.name + " - " + j.artist
+    string ext = j.ext
+    string size = j.sizetext
+    if nbytes >= 0 { size = strings.fmt_size(nbytes) }
+    if size == "" { size = "-" }
+    int secs = times.now()
+    Array[string] rec = hist.mkrow(label, ext, size, status, path, secs, nbytes, j.src, j.id,
+                                   j.album, j.ext, j.playlist, j.name, j.artist, 0)
+    gState.histBuf.add(rec)
+}
+
+// 排空下载消息 + 收尾批次（每个请求前调一次）
+export func poll() {
+    if gState.ch is Channel => ch {
+        var m = ch.try_receive()
+        int n = 0
+        while m != null and n < 500 {
+            if m is Array => mv { apply_msg(mv) }
+            m = ch.try_receive()
+            n = n + 1
+        }
+    }
+    if gState.running and gState.worker is Thread => t {
+        string st = t.state()
+        if st != "running" {
+            if gState.ch is Channel => ch2 {
+                var m2 = ch2.try_receive()
+                while m2 != null {
+                    if m2 is Array => mv2 { apply_msg(mv2) }
+                    m2 = ch2.try_receive()
+                }
+            }
+            try {
+                t.join()
+            } catch e {
+                print("[warn] 下载线程异常：" + eng.errmsg(e) + "\n")
+            }
+            gState.running = false
+            gState.worker = null
+            gState.ch = null
+            gState.cmd = null
+            if gState.pendingJobs.len() > 0 { start_batch() }
+        }
+    }
+    flush_history()
+}
+
+export func flush_history() {
+    if gState.histBuf.len() == 0 { return }
+    Array[Array[string]] buf = gState.histBuf
+    gState.histBuf = []
+    try {
+        hist.append(buf)
+    } catch e {
+        return
+    }
+}
+
+export func cancel_all() {
+    if not gState.running { return }
+    gState.cancelling = true
+    if gState.cmd is Channel => c { c.try_send("cancel") }
+    // 排队中（还没开始）的任务直接标取消
+    for gState.pendingIdx to ti0 {
+        int ti = ti0
+        gState.tasks[ti][T_STATUS] = "已取消"
+    }
+    gState.pendingJobs = []
+    gState.pendingIdx = []
+}
+
+export func clear_finished_tasks(): int {
+    // 运行中不清理（批次下标映射会错位）
+    if gState.running { return 0 }
+    Array[Array[string]] keep = []
+    for gState.tasks to r {
+        string st = r[T_STATUS]
+        if st == "等待中" or st == "取直链…" or st == "下载中…" { keep.add(r) }
+    }
+    int removed = gState.tasks.len() - keep.len()
+    gState.tasks = keep
+    gState.batchIdx = []
+    gState.batchJobs = []
+    return removed
+}
+
+export func tasks_dict(): Array[Dict] {
+    Array[Dict] out = []
+    for gState.tasks to r {
+        out.add({
+            id: _int(r[T_ID]),
+            name: r[T_NAME],
+            artist: r[T_ARTIST],
+            src: r[T_SRC],
+            status: r[T_STATUS],
+            got: _int(r[T_GOT]),
+            exp: _int(r[T_EXP]),
+            path: r[T_PATH],
+            err: r[T_ERR],
+            ext: r[T_EXT],
+            sizetext: r[T_SIZETEXT]
+        })
+    }
+    return out
+}
+
+export func is_running(): bool { return gState.running }
+
+export func pending_count(): int { return gState.pendingJobs.len() }
+
+// ==================== 历史 ====================
+export func history_dict(string filter): Array[Dict] {
+    Array[Array[string]] recs = hist.load()
+    Array[Dict] out = []
+    int i = 0
+    while i < recs.len() {
+        Array[string] r = recs[i]
+        string st = hist.hstatus(r)
+        bool hit = false
+        if filter == "" or filter == "all" { hit = true }
+        eif filter == "ok" { hit = strings.has(st, "完成") }
+        eif filter == "fail" { hit = strings.has(st, "失败") }
+        eif filter == "cancel" { hit = strings.has(st, "取消") }
+        if hit {
+            out.add({
+                index: i,
+                label: hist.hlabel(r),
+                ext: hist.hext(r),
+                size: hist.hsize(r),
+                status: st,
+                path: hist.hpath(r),
+                time: hist.htime_text(r),
+                src: hist.hsrc(r),
+                album: hist.halbum(r),
+                title: hist.htitle(r),
+                artist: hist.hartist(r),
+                bytes: hist.hbytes(r),
+                playlist: hist.hplaylist(r)
+            })
+        }
+        i = i + 1
+    }
+    return out
+}
+
+export func retry_history(int index): int {
+    Array[Array[string]] recs = hist.load()
+    if index < 0 or index >= recs.len() { return 0 }
+    Array[string] r = recs[index]
+    string st = hist.hstatus(r)
+    if not strings.has(st, "失败") and not strings.has(st, "取消") { return 0 }
+    srow.SongRow j = new srow.SongRow()
+    string title = hist.htitle(r)
+    string artist = hist.hartist(r)
+    if title == "" {
+        string lb = hist.hlabel(r)
+        int k = lb.find(" - ")
+        if k >= 0 {
+            title = lb.slice(0, k - 1).trim()
+            if artist == "" { artist = lb.slice(k + 3, lb.len() - 1).trim() }
+        } else {
+            title = lb
+        }
+    }
+    if title == "" { return 0 }
+    j.name = title
+    j.artist = artist
+    j.src = hist.hsrc(r)
+    j.id = hist.hsongid(r)
+    j.album = hist.halbum(r)
+    j.ext = hist.hext(r)
+    j.playlist = hist.hplaylist(r)
+    j.force = true
+    gState.tasks.add(task_row(j))
+    int ti = gState.tasks.len() - 1
+    gState.pendingJobs.add(j)
+    gState.pendingIdx.add(ti)
+    start_batch()
+    return 1
+}
+
+// ==================== 文件 ====================
+func collect_files(string base, string dir, string prefix, Array[Dict] out, int depth) {
+    if depth > 6 { return }
+    Array[string] names = []
+    try {
+        for dirs.listdir(dir) to nm {
+            string n = _str(nm)
+            if n == "" or n.slice(0, 0) == "@" { continue }
+            if n == ".recycle" or n == ".upgrade" { continue }
+            names.add(n)
+        }
+    } catch e {
+        return
+    }
+    names.sort()
+    for names to n2 {
+        string p = dirs.join(dir, n2)
+        string relp = if prefix == "" then n2 else prefix + "/" + n2
+        var stt = dirs.stat(p)
+        if stt.is_dir {
+            collect_files(base, p, relp, out, depth + 1)
+            continue
+        }
+        string ext = ""
+        int dot = n2.find(".")
+        if dot >= 0 { ext = n2.slice(dot + 1, n2.len() - 1).to_lower() }
+        out.add({
+            name: n2,
+            rel: relp,
+            ext: ext,
+            size: stt.size,
+            sizetext: strings.fmt_size(stt.size),
+            mtime: stt.mtime
+        })
+    }
+}
+
+export func list_files(string rel): Array[Dict] {
+    string base = out_dir()
+    string dir = base
+    string sr = safe_rel(rel)
+    if sr != "" { dir = dirs.join(base, sr) }
+    Array[Dict] out = []
+    if not dirs.exists(dir) { return out }
+    collect_files(base, dir, sr, out, 0)
+    return out
+}
+
+export func delete_file(string rel): bool {
+    string sr = safe_rel(rel)
+    if sr == "" { return false }
+    string p = dirs.join(out_dir(), sr)
+    if not files.exists(p) { return false }
+    try {
+        files.delete(p)
+        // 同名歌词一起删
+        string lrc = p + ".lrc"
+        try { if files.exists(lrc) { files.delete(lrc) } } catch e2 { return true }
+        return true
+    } catch e {
+        return false
+    }
+}
+
+export func read_file(string rel): string {
+    string sr = safe_rel(rel)
+    if sr == "" { return "" }
+    string p = dirs.join(out_dir(), sr)
+    if not files.exists(p) { return "" }
+    try {
+        return files.read(p)
+    } catch e {
+        return ""
+    }
+}
+
+// ==================== 音乐库 ====================
+export func lib_rows(string rel): Array[Array[string]] {
+    string base = out_dir()
+    string sr = safe_rel(rel)
+    string dir = base
+    if sr != "" { dir = dirs.join(base, sr) }
+    Array[string] paths = []
+    try { paths = lib.collect_audio(dir) } catch e { paths = [] }
+    Array[Array[string]] rows = []
+    for paths to p {
+        Array[string] one = []
+        try { one = lib.scan_one(p) } catch e2 { one = [] }
+        if one.len() > 0 { rows.add(one) }
+    }
+    try {
+        lib.mark_keeps(rows)
+    } catch e {
+        print("[warn] 重复分组标记失败：" + eng.errmsg(e) + "\n")
+    }
+    return rows
+}
+
+export func lib_row_dict(Array[string] r): Dict {
+    return {
+        path: lib.lib_path(r),
+        name: dirs.basename(lib.lib_path(r)),
+        title: lib.lib_title(r),
+        artist: lib.lib_artist(r),
+        album: lib.lib_album(r),
+        ext: lib.lib_ext(r),
+        size: lib.lib_size(r),
+        sizetext: strings.fmt_size(lib.lib_size(r)),
+        duration: lib.lib_dur(r),
+        rank: lib.lib_rank(r),
+        quality: lib.lib_qname(r),
+        key: lib.lib_key(r),
+        keep: lib.lib_keep(r)
+    }
+}
+
+export func lib_health(string rel): Array[Dict] {
+    Array[Array[string]] rows = lib_rows(rel)
+    Array[Array[string]] recs = hist.load()
+    Array[Array[string]] res = []
+    try { res = lib.health(rows, recs) } catch e { res = [] }
+    Array[Dict] out = []
+    for res to r {
+        out.add({path: r[0], song: r[1], level: r[2], issue: r[3], detail: r[4]})
+    }
+    return out
+}
+
+export func lib_dedupe(string rel, Array[string] paths): Array[Dict] {
+    // 只允许回收下载目录内的文件，且只回收重复组里非保留项
+    Array[Array[string]] rows = lib_rows(rel)
+    Dict[string, bool] want = {}
+    for paths to rp { want[rp] = true }
+    string root = out_dir()
+    string sr = safe_rel(rel)
+    if sr != "" { root = dirs.join(root, sr) }
+    string day = times.format(times.now(), "%Y-%m-%d")
+    string recycle = dirs.join(root, ".recycle")
+    recycle = dirs.join(recycle, day)
+    Array[Dict] out = []
+    for rows to r {
+        string p = lib.lib_path(r)
+        if not want.has(p) { continue }
+        string relp = p
+        if strings.starts_with(p, root) { relp = p.slice(root.len() + 1, p.len() - 1) }
+        if not strings.starts_with(p, out_dir()) {
+            out.add({file: relp, ok: false, msg: "不在下载目录内，拒绝操作"})
+            continue
+        }
+        if lib.lib_keep(r) {
+            out.add({file: relp, ok: false, msg: "这是重复组里的保留项，不回收"})
+            continue
+        }
+        string target = dirs.join(recycle, dirs.basename(p))
+        try {
+            dirs.mkdir_p(recycle)
+            dirs.rename(p, target)
+            hist.mark_status(p, "已回收")
+            out.add({file: relp, ok: true, msg: "已移到 " + target})
+        } catch e {
+            out.add({file: relp, ok: false, msg: "移动失败：" + _str(e)})
+        }
+    }
+    return out
+}

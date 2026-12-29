@@ -1,0 +1,15 @@
+services:
+  lenomusic-web:
+    image: ghcr.io/nodis/lenomusic-web:latest
+    # 想本地构建可改用：
+    # build: .
+    container_name: lenomusic-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data            # 配置 / 下载历史 / 导入记录
+      - ./downloads:/downloads  # 下载的音乐文件
+    environment:
+      - TZ=Asia/Shanghai
+      # - PORT=8080
