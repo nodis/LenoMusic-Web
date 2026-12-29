@@ -1,0 +1,8 @@
+dist/
+build/
+data/
+downloads/
+*.fpk
+*.exe
+*.log
+.DS_Store
