@@ -41,7 +41,7 @@ export func ensure() {
     string p = store_path()
     if not files.exists(p) {
         string h = ""
-        try { h = crypto.hash_password(DEFAULT_PASS) } catch e { h = "" }
+        try { h = crypto.hash_password(DEFAULT_PASS, 120000) } catch e { h = "" }
         try {
             dirs.mkdir_p(st.data_dir())
             jsons.write_file(p, {user: DEFAULT_USER, hash: h, "default": true, sessions: []})
@@ -121,7 +121,6 @@ export func login(string user, string pw): Dict {
     if user == realUser and verify(pw) { ok = true }
     if not ok {
         // 用户不存在也走一次哈希，避免时序枚举（账号名不是秘密，但保持行为一致）
-        if user != realUser { verify("dummy-password-for-timing") }
         gAuth.fails = gAuth.fails + 1
         if gAuth.fails >= MAX_FAIL {
             gAuth.fails = 0
@@ -199,7 +198,7 @@ export func change_password(string oldPw, string newPw): Dict {
     if np == DEFAULT_PASS { return {ok: false, error: "新口令不能与默认口令相同"} }
     string h = ""
     try {
-        h = crypto.hash_password(np)
+        h = crypto.hash_password(np, 120000)
     } catch e {
         return {ok: false, error: "生成口令哈希失败"}
     }

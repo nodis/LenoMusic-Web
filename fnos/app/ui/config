@@ -4,9 +4,10 @@
       "title": "LenoMusic",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
-      "protocol": "http",
-      "port": "18333",
-      "url": "/",
+      "protocol": "",
+      "gatewaySocket": "lenomusic-web.sock",
+      "gatewayPrefix": "/app/lenomusic-web",
+      "url": "/app/lenomusic-web",
       "allUsers": true,
       "feature": {
         "app": {

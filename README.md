@@ -1,8 +1,8 @@
 # LenoMusic-Web
 
-> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.0**。
+> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.1**。
 
-LenoMusic-Web 复用 [LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的 Leno 原生下载与整理核心，参考 [Deen 音乐下载器](https://github.com/chongya369/music-downloader) 的 Web / Docker / fnOS 工程思路，做一个适合放在 NAS 上长期运行的 Web 版。
+LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的**社区非官方飞牛 NAS 版**，复用其 Leno 原生下载与整理核心，并参考 [Deen 音乐下载器](https://github.com/chongya369/music-downloader) 的 Web / Docker / fnOS 工程思路，做一个适合放在 NAS 上长期运行的 Web 版。本仓库保留原 LICENSE 与版权声明，不代表上游官方发布。
 
 ## 特点
 
@@ -10,12 +10,13 @@ LenoMusic-Web 复用 [LenoMusic](https://github.com/cheng8214/LenoMusic)（Apach
 - **访问口令**：默认 `admin / 123admin456`（首次登录后可在「设置 → 安全与访问」修改）；HttpOnly Cookie 会话 30 天；连续 5 次失败锁定 5 分钟。
 - **发现**：多音源搜索（酷我 / 网易云 / 酷狗 / QQ 音乐 / 音乐库），后台下载队列与实时进度、可取消；导入公开歌单链接或 CSV / M3U / M3U8 / TXT 清单，自动匹配打分（≥85 自动勾选，可筛选 / 改选）。
 - **下载**：下载队列与下载历史（完成 / 失败 / 已取消筛选，失败一键重下，自动去重）。
-- **音乐库**：支持多个根目录（每个目录可单独设置可写 / 只读、是否含子目录）；扫描曲目、重复组识别与保留建议。
+- **音乐库**：支持多个根目录（每个目录可单独设置可写 / 只读、是否含子目录）；目录选择器只列出应用可见 / 已授权目录；扫描曲目、重复组识别与保留建议（手动选择是否扫描）。
 - **体检与补全**：检查音频质量、歌词、封面、标签、重复；区分旁车与内嵌（仅内嵌不报缺失）；缺失歌词查询 LRCLIB、缺失封面匹配 iTunes；默认只写 `.lrc` + `.jpg` 旁车，可选内嵌（MP3 / FLAC，修改前备份）。
+- **音质筛选与升级**：曲目列表可按音质（Hi-Res / 无损 / 320K / 低码率 / 未知）与关键词筛选；「音质升级」从公开音源寻找更高音质并替换，原文件自动备份到 `.recycle/`。
 - **整理与迁移**：目录模板（平铺 / 按歌手 / 按歌手+专辑 / 按平台 / 按歌单 / 按年 / 按年月）与文件名模板，先预览再执行，支持冲突提示与一键撤销。
 - **回收站**：删除 / 查重统一进入 `.recycle/日期/`，写入 `.nomedia` 与 `.plexignore`，可还原 / 清空（保留 30 天建议）。
 - **界面**：黑白极简风格，桌面 / 飞牛子窗口 / 手机 App 响应式适配，无外部 CDN 依赖。
-- **部署**：Docker Compose（ghcr.io 镜像）、docker run、飞牛 fpk（x86，见 `docs/DEPLOY-fnOS.md`）。
+- **部署**：Docker Compose（ghcr.io 镜像）、docker run、飞牛 fpk（x86，统一网关接入，手机 App / 远程可访问，见 `docs/DEPLOY-fnOS.md`）。
 
 ## 快速开始
 

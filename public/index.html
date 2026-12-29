@@ -165,7 +165,7 @@ td.no-wrap{white-space:nowrap}
     <input type="password" id="lgPass" placeholder="口令" autocomplete="current-password">
     <button class="btn primary" type="submit" id="lgBtn">登录</button>
     <div class="login-err" id="lgErr"></div>
-    <p style="margin-top:12px">首次使用默认账号 admin / 123admin456，登录后可在「设置 → 安全与访问」修改。</p>
+    <p style="margin-top:12px" id="lgHint">首次使用默认账号 admin / 123admin456，登录后可在「设置 → 安全与访问」修改。</p>
   </form>
 </div>
 
@@ -318,6 +318,7 @@ td.no-wrap{white-space:nowrap}
         <div class="tabs" data-tabs="library">
           <button data-sub="tracks" class="active">曲目</button>
           <button data-sub="health">体检与补全</button>
+          <button data-sub="upgrade">音质升级</button>
           <button data-sub="organize">整理</button>
           <button data-sub="recycle">回收站</button>
         </div>
@@ -331,6 +332,15 @@ td.no-wrap{white-space:nowrap}
                 <button class="btn danger" id="btnLibDedupe">回收所选重复项</button>
               </div>
               <div class="row">
+                <input type="text" id="libKw" placeholder="筛选歌名 / 歌手" style="width:150px">
+                <select id="libQuality">
+                  <option value="all">全部音质</option>
+                  <option value="hires">Hi-Res</option>
+                  <option value="lossless">无损</option>
+                  <option value="k320">320K</option>
+                  <option value="low">低码率（≤160K）</option>
+                  <option value="unknown">未知</option>
+                </select>
                 <label class="ck"><input type="checkbox" id="libOnlyDup"> 只看重复</label>
                 <span class="muted" id="libInfo">只读扫描，不改动文件</span>
               </div>
@@ -376,6 +386,27 @@ td.no-wrap{white-space:nowrap}
             <table>
               <thead><tr><th style="width:32px"></th><th>曲目</th><th>类型</th><th>级别</th><th>问题</th><th class="hide-m">说明</th><th class="hide-m">文件</th></tr></thead>
               <tbody id="healthBody"><tr><td colspan="7" class="empty">点「开始体检」</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="lib-upgrade" class="hidden">
+          <div class="card">
+            <div class="row">
+              <button class="btn primary" id="btnUpgScan">检查可升级曲目</button>
+              <button class="btn" id="btnUpgSelectedFromTracks">检查曲目页勾选的歌</button>
+              <button class="btn" id="btnUpgApply" disabled>升级所选</button>
+              <span class="muted" id="upgInfo">从公开音源寻找更高音质（无损 / Hi-Res），原文件自动备份到 .recycle/upgrade-backup</span>
+            </div>
+            <div class="row hidden" id="upgProgressRow" style="margin-top:10px">
+              <span class="muted" id="upgProgressTxt"></span>
+              <span class="bar" style="width:180px"><i id="upgBar" style="width:0"></i></span>
+            </div>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th style="width:32px"></th><th>曲目</th><th>当前音质</th><th>可升级到</th><th>候选</th><th>状态</th></tr></thead>
+              <tbody id="upgBody"><tr><td colspan="6" class="empty">点「检查可升级曲目」</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -563,6 +594,7 @@ td.no-wrap{white-space:nowrap}
             <h3>关于 LenoMusic-Web</h3>
             <div class="kv">
               <span class="muted">版本</span><span id="aboutVer">…</span>
+              <span class="muted">说明</span><span>社区非官方飞牛 NAS 版，基于 <a href="https://github.com/cheng8214/LenoMusic" target="_blank" rel="noopener">cheng8214/LenoMusic</a>（Apache-2.0）修改与二次分发。</span>
               <span class="muted">功能</span><span>多音源搜索下载、导入歌单批量匹配、下载队列与历史、多音乐库根目录、音频体检（音质 / 歌词 / 封面 / 标签 / 重复）、歌词封面补全、目录与命名模板整理、回收站。</span>
               <span class="muted">开源仓库</span><span><a href="https://github.com/nodis/LenoMusic-Web" target="_blank" rel="noopener">github.com/nodis/LenoMusic-Web</a></span>
               <span class="muted">致谢</span><span>LenoMusic（cheng8214）、Deen 音乐下载器（chongya369）、LRCGET / LRCLIB、beets、Navidrome、Yubal、musicdl 等开源项目与作者。</span>
@@ -609,6 +641,8 @@ td.no-wrap{white-space:nowrap}
 
 <script>
 const $ = id => document.getElementById(id);
+const BASE = (function(){ const p = location.pathname; if (p === '/app/lenomusic-web' || p.indexOf('/app/lenomusic-web/') === 0) return '/app/lenomusic-web'; return ''; })();
+function U(p){ return BASE + p; }
 const S = { rows: [], checked: new Set(), imp: [], impFilter: 'all', sources: [], settings: null, roots: [], libRoot: '', libRows: [], health: [], healthCat: 'all', healthSel: new Set(), compTimer: null, loggedIn: false };
 
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -618,7 +652,7 @@ function srcName(id){ const f=S.sources.find(x=>x.id===id); return f?f.name:(id|
 
 async function api(path, opts){
   let res;
-  try { res = await fetch(path, opts); } catch(e){ return {ok:false, error:'网络错误'}; }
+  try { res = await fetch(U(path), opts); } catch(e){ return {ok:false, error:'网络错误'}; }
   if (res.status === 401) { showLogin(); return {ok:false, error:'未登录', needLogin:true}; }
   let data=null; try { data = await res.json(); } catch(e){ data={ok:false,error:'HTTP '+res.status}; }
   return data;
@@ -626,13 +660,30 @@ async function api(path, opts){
 function post(path, body){ return api(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{})}); }
 
 // ===== 登录 =====
-function showLogin(){ S.loggedIn=false; $('app').classList.add('hidden'); $('loginMask').classList.remove('hidden'); }
+function showLogin(){
+  S.loggedIn=false;
+  $('app').classList.add('hidden');
+  $('loginMask').classList.remove('hidden');
+  if (S.defaultPw) { $('lgUser').value='admin'; $('lgPass').value='123admin456'; }
+  setTimeout(()=>{ try { $('lgBtn').focus(); } catch(e){} }, 50);
+}
 async function doLogin(e){
   e.preventDefault();
+  if (S.loggingIn) return;
+  S.loggingIn = true;
+  const btn = $('lgBtn');
+  btn.disabled = true; btn.textContent = '登录中…';
   $('lgErr').textContent='';
-  const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({user:$('lgUser').value.trim(), pass:$('lgPass').value})});
-  let d=null; try { d=await r.json(); } catch(e2){ d={ok:false}; }
-  if (!d.ok) { $('lgErr').textContent = d.error || '登录失败'; return; }
+  let d=null;
+  try {
+    const r = await fetch(U('/api/login'), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({user:$('lgUser').value.trim(), pass:$('lgPass').value})});
+    try { d = await r.json(); } catch(e2){ d = {ok:false, error:'登录失败（HTTP '+r.status+'）'}; }
+  } catch(e3) {
+    d = {ok:false, error:'网络错误，请检查连接后重试'};
+  }
+  S.loggingIn = false;
+  btn.disabled = false; btn.textContent = '登录';
+  if (!d || !d.ok) { $('lgErr').textContent = (d && d.error) || '登录失败'; return; }
   $('lgPass').value='';
   $('loginMask').classList.add('hidden');
   $('app').classList.remove('hidden');
@@ -660,7 +711,7 @@ document.querySelectorAll('.tabs').forEach(tb=>{
       tb.querySelectorAll('button').forEach(x=>x.classList.remove('active'));
       b.classList.add('active');
       const prefix = tb.dataset.tabs;
-      const map = {discover:['search','import'], download:['queue','history'], library:['tracks','health','organize','recycle'], settings:['download','naming','import','library','security','about']};
+      const map = {discover:['search','import'], download:['queue','history'], library:['tracks','health','upgrade','organize','recycle'], settings:['download','naming','import','library','security','about']};
       const pre = {discover:'dis-', download:'dl-', library:'lib-', settings:'set-'}[prefix];
       map[prefix].forEach(s=>{ const el=$(pre+s); if(el) el.classList.add('hidden'); });
       const el=$(pre+b.dataset.sub); if(el) el.classList.remove('hidden');
@@ -672,14 +723,15 @@ document.querySelectorAll('.tabs').forEach(tb=>{
 });
 function onTabShow(){
   if(curTab==='download') loadTasks();
-  if(curTab==='library'){ ensureRoots(); if(!$('lib-tracks').classList.contains('hidden')) libScan(); }
+  if(curTab==='library'){ ensureRoots(); }
   if(curTab==='settings') loadSettings();
 }
 function onLibSub(sub){
-  if(sub==='tracks' && !S.libRows.length) libScan();
+  if(sub==='tracks' && !S.libRows.length){ $('libInfo').textContent='点击「扫描」开始读取曲目'; }
   if(sub==='health' && !S.health.length) runHealth();
   if(sub==='recycle') loadRecycle();
   if(sub==='organize') refreshTplPreview();
+  if(sub==='upgrade'){ if(!upgRows.length) $('upgInfo').textContent='点「检查可升级曲目」或先在曲目页勾选歌曲'; }
 }
 
 // ===== 启动 =====
@@ -924,7 +976,7 @@ async function dirBrowse(path){
   $('dirCur').textContent=dirState.path||'请选择起始位置';
   $('dirUp').disabled=!dirState.parent;
   const box=$('dirList');
-  if(!dirState.dirs.length){ box.innerHTML='<div class="empty">没有子目录</div>'; return; }
+  if(!dirState.dirs.length){ box.innerHTML='<div class="empty">'+(dirState.path?'没有子目录':'未检测到已授权目录。请先在飞牛应用中心 → LenoMusic → 权限 / 设置 中授权目录，或在下方手动输入绝对路径')+'</div>'; return; }
   box.innerHTML=dirState.dirs.map(x=>`<button data-dir="${esc(x.path)}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#6B7280" stroke-width="2"><path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span class="mono">${esc(x.name)}</span></button>`).join('');
   box.querySelectorAll('button[data-dir]').forEach(b=>b.onclick=()=>dirBrowse(b.dataset.dir));
 }
@@ -933,7 +985,7 @@ async function addRootFromPicker(){
   const ro=$('dirReadonly').checked;
   const d=await post('/api/roots/add',{path:p,name:'',readonly:ro});
   if(!d.ok){ toast(d.error||'添加失败'); return; }
-  toast('已添加根目录'); $('dirModal').classList.add('hidden'); await ensureRoots();
+  toast('已添加根目录，可到「音乐库」点击扫描'); $('dirModal').classList.add('hidden'); await ensureRoots();
 }
 
 // ===== 音乐库 =====
@@ -950,8 +1002,20 @@ async function libScan(){
 }
 function renderLib(){
   const onlyDup=$('libOnlyDup').checked;
+  const kw=($('libKw').value||'').trim().toLowerCase();
+  const qf=$('libQuality').value||'all';
   const keyCnt={}; S.libRows.forEach(r=>{ if(r.key&&r.key!=='||') keyCnt[r.key]=(keyCnt[r.key]||0)+1; });
-  const rows=S.libRows.filter(r=>!onlyDup || (r.key&&keyCnt[r.key]>1));
+  const rows=S.libRows.filter(r=>{
+    if(onlyDup && !(r.key&&keyCnt[r.key]>1)) return false;
+    if(kw && (String(r.title||'')+' '+String(r.artist||'')).toLowerCase().indexOf(kw)<0) return false;
+    const rk=Number(r.rank)||0;
+    if(qf==='hires') return rk>=5;
+    if(qf==='lossless') return rk===4;
+    if(qf==='k320') return rk===3;
+    if(qf==='low') return rk===1||rk===2;
+    if(qf==='unknown') return rk===0;
+    return true;
+  });
   const tb=$('libBody');
   if(!rows.length){ tb.innerHTML='<tr><td colspan="8" class="empty">没有音频文件</td></tr>'; return; }
   tb.innerHTML=rows.map(r=>{
@@ -959,7 +1023,7 @@ function renderLib(){
     const dup=r.key&&keyCnt[r.key]>1;
     const st=dup?(r.keep?'<span class="badge ok">重复组 · 保留</span>':'<span class="badge warn">重复组 · 可回收</span>'):'<span class="badge gray">正常</span>';
     const qcls=r.rank>=5?'hires':(r.rank===4?'lossless':(r.rank===3?'k320':(r.rank<=2?'low':'unknown')));
-    return `<tr><td><input type="checkbox" data-lib="${i}" ${(dup&&!r.keep)?'':'disabled'}></td>
+    return `<tr><td><input type="checkbox" data-lib="${i}" ${(dup&&!r.keep)?'':'data-any="1"'}></td>
       <td class="title-cell"><span class="cover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></span> ${esc(r.title)} - ${esc(r.artist)}</td>
       <td class="title-cell hide-m" title="${esc(r.name)}">${esc(r.name)}</td><td><span class="badge ${qcls}">${esc(r.quality)}</span></td>
       <td class="hide-m">${esc(r.sizetext)}</td><td class="hide-m">${r.duration||'—'}</td><td>${st}</td>
@@ -977,7 +1041,7 @@ function renderLib(){
 function playRow(r){
   $('audioBar').classList.remove('hidden');
   $('audioName').textContent=r.title+' - '+r.artist;
-  $('player').src='/api/file?path='+encodeURIComponent(r.path);
+  $('player').src=U('/api/file?path='+encodeURIComponent(r.path));
   $('player').play().catch(()=>{});
 }
 async function libDedupe(){
@@ -1046,6 +1110,66 @@ async function pollComp(){
     $('compNotice').textContent='补全完成：成功 '+okN+' / '+s.total+'，正在重新体检…';
     toast('补全完成，成功 '+okN+' 首');
     runHealth();
+  }
+}
+
+
+// ===== 音质升级 =====
+let upgRows = [];
+async function upgPreview(paths){
+  const root=$('libRoot').value; if(!root){ toast('请先添加根目录'); return; }
+  if(!paths || !paths.length){ toast('没有可检查的曲目'); return; }
+  $('upgInfo').textContent='正在检查 '+paths.length+' 首曲目，请稍候…'; $('btnUpgScan').disabled=true;
+  const d=await post('/api/library/upgrade/preview',{root, paths});
+  $('btnUpgScan').disabled=false;
+  if(!d.ok){ $('upgInfo').textContent=d.error||'检查失败'; toast(d.error||'检查失败'); return; }
+  upgRows=(d.rows||[]).map(r=>({...r, checked: !!r.hasUpgrade}));
+  const n=upgRows.filter(r=>r.hasUpgrade).length;
+  $('upgInfo').textContent='检查 '+upgRows.length+' 首，找到 '+n+' 首可升级';
+  $('btnUpgApply').disabled = !n;
+  renderUpg();
+}
+function renderUpg(){
+  const tb=$('upgBody');
+  if(!upgRows.length){ tb.innerHTML='<tr><td colspan="6" class="empty">没有检查结果</td></tr>'; return; }
+  tb.innerHTML=upgRows.map((r,i)=>{
+    const c=r.cand;
+    return `<tr><td><input type="checkbox" data-upg="${i}" ${r.checked?'checked':''} ${r.hasUpgrade?'':'disabled'}></td>
+      <td class="title-cell">${esc(r.title)}${r.artist?' - '+esc(r.artist):''}</td>
+      <td><span class="badge ${r.rank>=4?'lossless':(r.rank===3?'k320':'low')}">${esc(r.quality)}</span></td>
+      <td>${c?`<span class="badge ${c.rank>=5?'hires':(c.rank===4?'lossless':'k320')}">${esc(c.quality)}</span>`:'<span class="muted">已是最高 / 无可升级</span>'}</td>
+      <td class="title-cell">${c?esc(c.name)+' - '+esc(c.artist)+' · '+esc(srcName(c.src))+' · '+esc(c.ext)+' '+esc(c.sizetext):'—'}</td>
+      <td>${r.hasUpgrade?'<span class="badge ok">可升级</span>':'<span class="badge gray">—</span>'}</td></tr>`;
+  }).join('');
+  tb.querySelectorAll('input[data-upg]').forEach(cb=>cb.onchange=()=>{ upgRows[+cb.dataset.upg].checked=cb.checked; });
+}
+async function upgApply(){
+  const root=$('libRoot').value;
+  const items=upgRows.filter(r=>r.checked && r.hasUpgrade && r.candRow && r.candRow.length).map(r=>({path:r.path, root, candRow:r.candRow}));
+  if(!items.length){ toast('没有勾选可升级的曲目'); return; }
+  if(!confirm('将下载 '+items.length+' 首更高音质并替换原文件（原文件备份到 .recycle/upgrade-backup），继续？')) return;
+  const d=await post('/api/library/upgrade/apply',{items});
+  if(!d.ok){ toast(d.error||'启动升级失败'); return; }
+  $('upgProgressRow').classList.remove('hidden');
+  $('upgBar').style.width='0';
+  $('upgProgressTxt').textContent='升级中 0 / '+d.total;
+  if(S.upgTimer) clearInterval(S.upgTimer);
+  S.upgTimer=setInterval(pollUpg, 1500);
+}
+async function pollUpg(){
+  const s=await api('/api/library/upgrade/status');
+  if(!s.ok) return;
+  const pct=s.total?Math.round(s.done*100/s.total):0;
+  $('upgBar').style.width=pct+'%';
+  $('upgProgressTxt').textContent='升级中 '+s.done+' / '+s.total+(s.current?(' · '+s.current.split('/').pop()):'');
+  if(!s.running){
+    if(S.upgTimer){ clearInterval(S.upgTimer); S.upgTimer=null; }
+    $('upgProgressTxt').textContent='升级完成：成功 '+s.okCount+'，失败 '+s.failCount;
+    toast('升级完成：成功 '+s.okCount+' 首'+(s.failCount?('，失败 '+s.failCount+' 首'):''));
+    const res=s.results||[];
+    res.forEach(x=>{ const r=upgRows.find(y=>y.path===x.path); if(r){ r.hasUpgrade=false; r._msg=x.msg; } });
+    renderUpg();
+    libScan();
   }
 }
 
@@ -1196,19 +1320,24 @@ $('btnImpParse').onclick=impParse;
 $('btnImpLink').onclick=impLink;
 $('btnImpMatch').onclick=impMatch;
 $('btnImpAdd').onclick=impAdd;
-$('btnImpTemplate').onclick=()=>{ location.href='/api/template?kind=csv'; };
+$('btnImpTemplate').onclick=()=>{ location.href=U('/api/template?kind=csv'); };
 $('impFilter').onchange=()=>{ S.impFilter=$('impFilter').value; renderImp(); };
 $('impFile').onchange=e=>{ const f=e.target.files[0]; if(!f) return; window._impFileName=f.name; const rd=new FileReader(); rd.onload=()=>{ $('impText').value=rd.result; }; rd.readAsText(f,'utf-8'); };
 $('btnLibScan').onclick=libScan;
 $('btnLibHealthGo').onclick=()=>{ document.querySelector('.tabs[data-tabs="library"] button[data-sub="health"]').click(); };
 $('btnLibDedupe').onclick=libDedupe;
 $('libOnlyDup').onchange=renderLib;
+$('libKw').oninput=renderLib;
+$('libQuality').onchange=renderLib;
 $('btnLibRefresh').onclick=()=>{ ensureRoots(); libScan(); };
-$('libRoot').onchange=()=>{ S.libRoot=$('libRoot').value; updateRootTip(); S.libRows=[]; S.health=[]; if(!$('lib-tracks').classList.contains('hidden')) libScan(); if(!$('lib-health').classList.contains('hidden')) runHealth(); if(!$('lib-recycle').classList.contains('hidden')) loadRecycle(); };
+$('libRoot').onchange=()=>{ S.libRoot=$('libRoot').value; updateRootTip(); S.libRows=[]; S.health=[]; S.upg=[]; $('libBody').innerHTML='<tr><td colspan="8" class="empty">点击「扫描」开始读取曲目</td></tr>'; $('libInfo').textContent='已切换根目录，点击「扫描」开始'; if(!$('lib-recycle').classList.contains('hidden')) loadRecycle(); };
 $('btnRootsManage').onclick=()=>{ document.querySelector('#nav button[data-tab="settings"]').click(); document.querySelector('.tabs[data-tabs="settings"] button[data-sub="library"]').click(); };
 $('btnHealthRun').onclick=runHealth;
 $('btnCompSelected').onclick=()=>runComplete(fixablePaths(S.health.filter((_,i)=>S.healthSel.has(i))));
 $('btnCompAll').onclick=()=>runComplete(fixablePaths(S.health));
+$('btnUpgScan').onclick=()=>{ const sel=Array.from(document.querySelectorAll('input[data-lib]:checked')).map(c=>S.libRows[+c.dataset.lib].path); let paths=sel.length?sel:S.libRows.filter(r=>(Number(r.rank)||0)<4).map(r=>r.path); if(!paths.length){ toast('没有低音质曲目可检查（先扫描曲目）'); return; } if(paths.length>10){ paths=paths.slice(0,10); toast('一次最多检查 10 首，已取前 10 首（可勾选后再查）'); } upgPreview(paths); };
+$('btnUpgSelectedFromTracks').onclick=()=>{ const sel=Array.from(document.querySelectorAll('input[data-lib]:checked')).map(c=>S.libRows[+c.dataset.lib].path); if(!sel.length){ toast('先在曲目页勾选歌曲'); return; } upgPreview(sel); };
+$('btnUpgApply').onclick=upgApply;
 $('btnOrgPreview').onclick=orgPreview;
 $('btnOrgApply').onclick=orgApply;
 $('btnOrgUndo').onclick=orgUndo;
@@ -1242,8 +1371,15 @@ if (window.self !== window.top) document.documentElement.classList.add('in-frame
 // 启动：先看登录态
 (async ()=>{
   const st=await api('/api/auth/status');
+  S.defaultPw = !!st.defaultPassword;
   if(st.authed){ $('loginMask').classList.add('hidden'); $('app').classList.remove('hidden'); S.loggedIn=true; await boot(); }
-  else showLogin();
+  else {
+    if (st.defaultPassword) {
+      $('lgUser').value='admin'; $('lgPass').value='123admin456';
+      $('lgHint').textContent='已填入默认账号 admin / 123admin456，直接点击登录即可；登录后请在「设置 → 安全与访问」修改。';
+    }
+    showLogin();
+  }
 })();
 </script>
 </body>

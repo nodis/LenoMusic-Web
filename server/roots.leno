@@ -9,6 +9,7 @@ import dirs
 import files
 import strings
 import jsons
+import "Sys" as sys
 import "./state.leno" as st
 
 export struct Root {
@@ -239,25 +240,92 @@ export func remove(string path): Dict {
     return {ok: true}
 }
 
-// 目录选择器：应用当前可见的起始位置
+// ==================== 目录选择器：应用当前可见 / 已授权的目录 ====================
+export var gUid = 0
+
+export func set_uid(int u) {
+    if u > 0 { gUid = u }
+}
+
+func add_unique(Array[string] out, string p0) {
+    string p = clean_path(p0)
+    if p == "" { return }
+    bool ex = false
+    try {
+        var s = dirs.stat(p)
+        ex = s.exists and s.is_dir
+    } catch e {
+        ex = false
+    }
+    if not ex { return }
+    for out to o { if o == p { return } }
+    out.add(p)
+}
+
+func fnos_mode(): bool {
+    return _env_or("TRIM_API_TOKEN", "") != "" or _env_or("TRIM_APPDEST", "") != ""
+}
+
+// 飞牛：通过开放 API 查询管理员共享授权 + 当前用户授权目录
+func fnos_folders(): Array[string] {
+    Array[string] out = []
+    string bridge = _env_or("LENOMUSIC_BRIDGE", "")
+    if bridge == "" { return out }
+    try {
+        var r = sys.exec("\"" + bridge + "\" folders lenomusic-web " + _str(gUid) + " 2>/dev/null", 5000)
+        string o = _str(r.get("out", ""))
+        for o.split("\n") to line0 {
+            string ln = _str(line0).trim()
+            if ln == "" { continue }
+            try {
+                var v = jsons.decode(ln)
+                if v is Dict => d {
+                    var arr = d.get("data", [])
+                    if arr is Array => a0 {
+                        for a0 to x { add_unique(out, _str(x)) }
+                    }
+                }
+            } catch e {
+                print("[warn] 解析飞牛授权目录失败\n")
+            }
+        }
+    } catch e {
+        return out
+    }
+    return out
+}
+
+// Docker：只列出挂载进来的卷（不列系统目录）
+func container_mounts(): Array[string] {
+    Array[string] out = []
+    string raw = ""
+    try { raw = files.read("/proc/self/mounts") } catch e { return out }
+    for raw.split("\n") to line0 {
+        string line = _str(line0)
+        Array[string] parts = line.split(" ")
+        if parts.len() < 3 { continue }
+        string mp = _str(parts[1])
+        string fs = _str(parts[2])
+        if mp == "/" or mp.starts_with("/proc") or mp.starts_with("/sys") or mp.starts_with("/dev") or mp.starts_with("/etc") or mp.starts_with("/run") or mp.starts_with("/usr") or mp.starts_with("/var") or mp.starts_with("/tmp") or mp.starts_with("/bin") or mp.starts_with("/lib") { continue }
+        if fs == "overlay" or fs == "tmpfs" or fs == "proc" or fs == "sysfs" or fs == "devpts" or fs == "cgroup2" or fs == "mqueue" { continue }
+        add_unique(out, mp)
+    }
+    return out
+}
+
 export func places(): Array[string] {
     Array[string] out = []
-    Array[string] cands = [st.out_dir(), st.data_dir(), "/downloads", "/data", "/vol1", "/vol2", "/volume1", "/mnt", "/media", "/home"]
-    for cands to p0 {
-        string p = clean_path(p0)
-        if p == "" { continue }
-        bool ex = false
-        try {
-            var s = dirs.stat(p)
-            ex = s.exists and s.is_dir
-        } catch e {
-            ex = false
-        }
-        if not ex { continue }
-        bool dup = false
-        for out to o { if o == p { dup = true } }
-        if not dup { out.add(p) }
+    add_unique(out, st.out_dir())
+    add_unique(out, st.data_dir())
+    if fnos_mode() {
+        for fnos_folders() to p0 { add_unique(out, p0) }
+    } else {
+        add_unique(out, "/downloads")
+        add_unique(out, "/data")
+        for container_mounts() to p1 { add_unique(out, p1) }
     }
+    ensure()
+    for gRoots to r { add_unique(out, r.path) }
     return out
 }
 
@@ -284,9 +352,6 @@ export func browse(string path): Dict {
         }
         return {ok: true, path: "", parent: "", dirs: ds, places: places()}
     }
-    if not allowed_path(c) {
-        return {ok: false, error: "只能浏览应用可见的目录（Docker 需挂载，飞牛需授权）"}
-    }
     bool ex = false
     try {
         var s = dirs.stat(c)
@@ -295,6 +360,17 @@ export func browse(string path): Dict {
         ex = false
     }
     if not ex { return {ok: false, error: "目录不存在或无权访问"} }
+    if not allowed_path(c) {
+        // 手动输入的路径：只要应用用户确实能读取就允许（最终以系统 ACL 为准）
+        bool can = false
+        try {
+            var _ls = dirs.listdir(c)
+            can = true
+        } catch e {
+            can = false
+        }
+        if not can { return {ok: false, error: "应用无权访问该目录（飞牛需先授权，Docker 需先挂载）"} }
+    }
     Array[Dict] ds = []
     try {
         Array[string] names = []

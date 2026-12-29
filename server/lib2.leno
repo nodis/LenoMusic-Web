@@ -12,6 +12,7 @@ import "Music" as audio
 import "../core/library.leno" as lib
 import "../core/dl_history.leno" as hist
 import "../core/name_template.leno" as ntpl
+import "../core/import_match.leno" as im
 import "./state.leno" as st
 import "./roots.leno" as roots
 
@@ -994,4 +995,187 @@ export func list_files_in(string rootPath): Array[Dict] {
     if not dirs.exists(rootPath) { return out }
     walk_files(rootPath, roots.clean_path(rootPath), 0, out)
     return out
+}
+
+// ==================== 音质升级 ====================
+export func upgrade_preview(string rootPath, Array[string] paths, Array[string] srcs, int limit): Dict {
+    if paths.len() == 0 { return {ok: false, error: "没有选择曲目"} }
+    if paths.len() > 20 { return {ok: false, error: "一次最多检查 20 首，请分批"} }
+    int ri = roots.owner_of(rootPath)
+    if ri < 0 { return {ok: false, error: "该目录未在音乐库根目录中配置"} }
+    if roots.readonly_at(ri) { return {ok: false, error: "该根目录为只读，不能升级"} }
+    if srcs.len() == 0 { srcs = ["kuwo", "netease"] }
+    if limit <= 0 { limit = 5 }
+    Array[Dict] rows = []
+    for paths to p0 {
+        string p = roots.clean_path(p0)
+        if p == "" or not roots.is_within(p, rootPath) { continue }
+        if not files.exists(p) { continue }
+        Array[string] row = []
+        try { row = lib.scan_one(p) } catch e { row = [] }
+        if row.len() == 0 { continue }
+        int curRank = lib.lib_rank(row)
+        Dict item = {path: p, title: lib.lib_title(row), artist: lib.lib_artist(row), album: lib.lib_album(row),
+                     quality: lib.lib_qname(row), rank: curRank, hasUpgrade: false, cand: null, candRow: []}
+        if curRank < 4 {
+            Array[string] cand = []
+            try { cand = lib.find_upgrade(row, srcs, limit) } catch e { cand = [] }
+            if cand.len() >= 12 {
+                int cr = lib.rank_of(im.mr_ext(cand), im.mr_bytes(cand), _int_or(im.mr_duration(cand), 0), 0)
+                item["cand"] = {id: im.mr_id(cand), name: im.mr_name(cand), artist: im.mr_artist(cand), album: im.mr_album(cand),
+                                duration: im.mr_duration(cand), ext: im.mr_ext(cand), sizetext: im.mr_sizetext(cand),
+                                bytes: im.mr_bytes(cand), src: im.mr_src(cand), url: im.mr_url(cand), cover: im.mr_cover(cand),
+                                quality: lib.qname_of(cr), rank: cr}
+                item["hasUpgrade"] = true
+                item["candRow"] = cand
+            }
+        }
+        rows.add(item)
+    }
+    return {ok: true, rows: rows}
+}
+
+export struct UpgradeJob {
+    bool running = false
+    int total = 0
+    int done = 0
+    int okCount = 0
+    int failCount = 0
+    string current = ""
+    Array[Dict] results = []
+    Channel? ch = null
+    Thread? worker = null
+}
+
+export var gUp = new UpgradeJob()
+
+func upgrade_worker(Array[Dict] items, Channel ch): int {
+    for items to it {
+        string p = _str(it.get("path", ""))
+        string root = _str(it.get("root", ""))
+        try { ch.try_send(["cur", p, "0", "", ""]) } catch e { print("[warn] up send\n") }
+        Array[string] row = []
+        var rv = it.get("row", null)
+        if rv is Array => ra {
+            for ra to x0 { row.add(_str(x0)) }
+        }
+        Array[string] cand = []
+        var cv = it.get("candRow", null)
+        if cv is Array => a0 {
+            for a0 to x { cand.add(_str(x)) }
+        }
+        if row.len() == 0 or cand.len() < 12 {
+            try { ch.try_send(["item", p, "0", "原文件或候选无效", ""]) } catch e { print("[warn] up send2\n") }
+            continue
+        }
+        Array[string] dl = ["0", "未知错误"]
+        try {
+            dl = lib.upgrade_download(root, row, cand)
+        } catch e {
+            dl = ["0", "下载异常：" + _str(e)]
+        }
+        string ok = "0"
+        string msg = "下载失败"
+        string newfile = ""
+        if dl.len() >= 2 {
+            msg = dl[1]
+            if dl[0] == "1" { ok = "1"; newfile = dl[1] }
+        }
+        try { ch.try_send(["item", p, ok, msg, newfile, root]) } catch e2 { print("[warn] up send3\n") }
+    }
+    try { ch.try_send(["done", "", "0", "", ""]) } catch e { print("[warn] up done\n") }
+    return 0
+}
+
+export func upgrade_running(): bool {
+    return gUp.running
+}
+
+export func start_upgrade(Array[Dict] items): Dict {
+    if gUp.running { return {ok: false, error: "已有升级任务在进行中，请稍候"} }
+    if items.len() == 0 { return {ok: false, error: "没有要升级的曲目"} }
+    if items.len() > 50 { return {ok: false, error: "一次最多升级 50 首"} }
+    Array[Dict] okItems = []
+    for items to it {
+        string p = _str(it.get("path", ""))
+        string root = roots.clean_path(_str(it.get("root", "")))
+        int ri = roots.owner_of(root)
+        if ri < 0 { return {ok: false, error: "根目录未配置：" + root} }
+        if roots.readonly_at(ri) { return {ok: false, error: "根目录为只读，不能升级：" + root} }
+        if not roots.is_within(p, root) { return {ok: false, error: "文件不在根目录内：" + p} }
+        Array[string] row = []
+        try { row = lib.scan_one(p) } catch e { row = [] }
+        if row.len() == 0 { return {ok: false, error: "无法读取原文件：" + p} }
+        it["row"] = row
+        okItems.add(it)
+    }
+    gUp.running = true
+    gUp.total = okItems.len()
+    gUp.done = 0
+    gUp.okCount = 0
+    gUp.failCount = 0
+    gUp.current = ""
+    gUp.results = []
+    gUp.ch = threads.channel(4096)
+    gUp.worker = threads.start(upgrade_worker, okItems, gUp.ch)
+    return {ok: true, total: okItems.len()}
+}
+
+// 主线程：排空下载线程消息；下载完成后在主线程做时长校验与替换（Music 解码器非线程安全）
+export func poll_upgrade() {
+    if gUp.ch is Channel => ch {
+        var m = ch.try_receive()
+        int n = 0
+        while m != null and n < 500 {
+            if m is Array => mv {
+                string kind = _str(mv[0])
+                if kind == "cur" {
+                    gUp.current = _str(mv[1])
+                } eif kind == "item" {
+                    string p = _str(mv[1])
+                    string ok = _str(mv[2])
+                    string msg = _str(mv[3])
+                    string newfile = _str(mv[4])
+                    string root = _str(mv[5])
+                    bool done = false
+                    string finalMsg = msg
+                    if ok == "1" and newfile != "" {
+                        Array[string] row = []
+                        try { row = lib.scan_one(p) } catch e { row = [] }
+                        if row.len() == 0 {
+                            finalMsg = "无法读取原文件"
+                        } else {
+                            Array[string] cm = ["0", "替换失败"]
+                            try { cm = lib.upgrade_commit(root, row, newfile) } catch e { cm = ["0", "替换异常：" + _str(e)] }
+                            if cm.len() >= 2 and cm[0] == "1" {
+                                done = true
+                                finalMsg = "已升级为 " + dirs.extname(_str(cm[1])).to_lower()
+                            } else {
+                                finalMsg = cm[1]
+                                try { lib.clean_dir(root + "/.upgrade") } catch e2 { print("[warn] 清理升级临时目录失败\n") }
+                            }
+                        }
+                    }
+                    gUp.done = gUp.done + 1
+                    if done { gUp.okCount = gUp.okCount + 1 } else { gUp.failCount = gUp.failCount + 1 }
+                    gUp.results.add({path: p, ok: done, msg: finalMsg})
+                }
+            }
+            m = ch.try_receive()
+            n = n + 1
+        }
+    }
+    if gUp.running and gUp.worker is Thread => t {
+        if t.state() != "running" {
+            try { t.join() } catch e { print("[warn] upgrade worker: " + _str(e) + "\n") }
+            gUp.running = false
+            gUp.worker = null
+            gUp.ch = null
+            gUp.current = ""
+        }
+    }
+}
+
+export func upgrade_state(): Dict {
+    return {running: gUp.running, total: gUp.total, done: gUp.done, okCount: gUp.okCount, failCount: gUp.failCount, current: gUp.current, results: gUp.results}
 }

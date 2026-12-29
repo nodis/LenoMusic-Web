@@ -1,7 +1,7 @@
 appname               = lenomusic-web
-version               = 0.2.0
+version               = 0.2.1
 display_name          = LenoMusic
-desc                  = LenoMusic 音乐下载与本地音乐库管理：多音源公开搜索下载、导入歌单批量匹配、下载队列与历史、多根目录音乐库、音频体检（音质/歌词/封面/标签/重复）、歌词封面补全与整理迁移。仅用于个人学习与测试，不破解 VIP/DRM，不内置平台商标。<a href="https://github.com/nodis/LenoMusic-Web">开源仓库：github.com/nodis/LenoMusic-Web</a>
+desc                  = LenoMusic 音乐下载与本地音乐库管理（社区非官方飞牛 NAS 版，基于 cheng8214/LenoMusic）：多音源公开搜索下载、导入歌单批量匹配、下载队列与历史、多根目录音乐库、音频体检（音质/歌词/封面/标签/重复）、歌词封面补全、音质升级、目录模板整理与回收站。仅用于个人学习与测试，不破解 VIP/DRM，不内置平台商标。<a href="https://github.com/nodis/LenoMusic-Web">开源仓库：github.com/nodis/LenoMusic-Web</a>
 platform              = x86
 source                = thirdparty
 maintainer            = nodis
@@ -12,7 +12,7 @@ desktop_uidir         = ui
 desktop_applaunchname = lenomusic-web.main
 os_min_version        = 1.2.0
 ctl_stop              = true
-checkport             = true
+checkport             = false
 service_port          = 18333
 disable_authorization_path = false
-changelog             = v0.2.0：新增访问口令（默认 admin/123admin456，可改密）、多音乐库根目录与目录选择器、音频体检（音频/歌词/封面/标签/重复）、LRCLIB 歌词与封面补全（默认只写旁车，可选内嵌并自动备份）、目录模板整理与撤销、回收站（.nomedia 防刮削）、全新极简界面与手机/子窗口适配。
+changelog             = v0.2.1：改用飞牛统一网关（手机 App / 远程可打开）；目录选择器只显示已授权目录，添加后不自动扫描；登录页默认填入 admin/123admin456 并显示登录状态；音乐库新增音质筛选与音质升级；优化应用图标；更新社区非官方版说明。

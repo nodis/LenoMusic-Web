@@ -19,6 +19,7 @@ import "../core/import_match.leno" as im
 import "../core/playlist_link.leno" as pl
 import "../core/songrow.leno" as srow
 import "../core/dl_engine.leno" as eng
+export const string GATEWAY_PREFIX = "/app/lenomusic-web"
 import "../core/library.leno" as lib
 
 // ==================== 小工具 ====================
@@ -143,6 +144,7 @@ func h_search(Dict req): Dict {
 }
 
 func h_download(Dict req): Dict {
+    if lib2.upgrade_running() { return bad("音质升级任务进行中，请稍候再下载") }
     Dict body = req_json(req)
     Array[Dict] items = items_from(body)
     if items.len() == 0 { return bad("没有要下载的歌曲") }
@@ -554,9 +556,63 @@ func h_template(Dict req): Dict {
     return http.bytes(t, ct)
 }
 
+
+// ==================== 音质升级 ====================
+func h_library_upgrade_preview(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    Array[string] paths = str_list(body.get("paths", []))
+    Array[string] srcs = str_list(body.get("srcs", []))
+    int limit = _int(body.get("limit", 10))
+    return http.json(lib2.upgrade_preview(root, paths, srcs, limit))
+}
+
+func h_library_upgrade_apply(Dict req): Dict {
+    Dict body = req_json(req)
+    Array[Dict] items = items_from(body)
+    if items.len() == 0 { return bad("没有要升级的曲目") }
+    if st.is_running() { return bad("下载队列正在运行，请等下载完成后再升级") }
+    return http.json(lib2.start_upgrade(items))
+}
+
+func h_library_upgrade_status(Dict req): Dict {
+    Dict s = lib2.upgrade_state()
+    s["ok"] = true
+    return http.json(s)
+}
+
+
+// ==================== 前端页面 ====================
+var gIndexPath = ""
+
+func h_index(Dict req): Dict {
+    string data = read_bytes_safe(gIndexPath)
+    if data == "" { return http.notFound() }
+    return http.bytes(data, "text/html; charset=utf-8")
+}
+
 // ==================== 启动 ====================
+func strip_prefix(string path): string {
+    if path == GATEWAY_PREFIX { return "/" }
+    if path.starts_with(GATEWAY_PREFIX + "/") {
+        return path.slice(GATEWAY_PREFIX.len(), path.len() - 1)
+    }
+    return path
+}
+
 func is_public_api(string path): bool {
-    return path == "/api/health" or path == "/api/auth/status" or path == "/api/login"
+    string p = strip_prefix(path)
+    return p == "/api/health" or p == "/api/auth/status" or p == "/api/login"
+}
+
+func rget(Dict app, string path, any fn) {
+    http.get(app, path, fn)
+    http.get(app, GATEWAY_PREFIX + path, fn)
+}
+
+func rpost(Dict app, string path, any fn) {
+    http.post(app, path, fn)
+    http.post(app, GATEWAY_PREFIX + path, fn)
 }
 
 func build_app(): Dict {
@@ -566,7 +622,14 @@ func build_app(): Dict {
     http.before(app, func(Dict req): any {
         st.poll()
         lib2.poll_complete()
-        string path = _str(req["path"])
+        lib2.poll_upgrade()
+        // 统一网关转发来的用户 UID（用于查询该用户的授权目录）
+        string uidh = http.header(req, "x-trim-userid", "")
+        if uidh != "" {
+            int u = _int(uidh)
+            if u > 0 { roots.set_uid(u) }
+        }
+        string path = strip_prefix(_str(req["path"]))
         if path.starts_with("/api/") and not is_public_api(path) {
             if not auth.is_authed(req) {
                 return http.jsonStatus(401, {ok: false, error: "未登录或登录已过期", needLogin: true})
@@ -574,48 +637,54 @@ func build_app(): Dict {
         }
         return null
     })
-    http.get(app, "/api/health", h_health)
-    http.get(app, "/api/auth/status", h_auth_status)
-    http.post(app, "/api/login", h_login)
-    http.post(app, "/api/auth/logout", h_logout)
-    http.post(app, "/api/auth/password", h_password)
-    http.post(app, "/api/auth/logout-all", h_logout_all)
-    http.get(app, "/api/config", h_config)
-    http.get(app, "/api/search", h_search)
-    http.post(app, "/api/download", h_download)
-    http.get(app, "/api/tasks", h_tasks)
-    http.post(app, "/api/tasks/cancel", h_tasks_cancel)
-    http.post(app, "/api/tasks/clear", h_tasks_clear)
-    http.get(app, "/api/history", h_history)
-    http.post(app, "/api/history/clear", h_history_clear)
-    http.post(app, "/api/history/delete", h_history_delete)
-    http.post(app, "/api/history/retry", h_history_retry)
-    http.get(app, "/api/settings", h_settings_get)
-    http.post(app, "/api/settings", h_settings_save)
-    http.get(app, "/api/roots", h_roots)
-    http.post(app, "/api/roots/add", h_roots_add)
-    http.post(app, "/api/roots/update", h_roots_update)
-    http.post(app, "/api/roots/remove", h_roots_remove)
-    http.get(app, "/api/dirs", h_dirs)
-    http.get(app, "/api/files", h_files)
-    http.post(app, "/api/files/delete", h_files_delete)
-    http.get(app, "/api/file", h_file)
-    http.get(app, "/api/library", h_library)
-    http.post(app, "/api/library/health", h_library_health)
-    http.post(app, "/api/library/complete", h_library_complete)
-    http.get(app, "/api/library/complete/status", h_library_complete_status)
-    http.post(app, "/api/library/dedupe", h_library_dedupe)
-    http.get(app, "/api/recycle", h_recycle_list)
-    http.post(app, "/api/recycle/restore", h_recycle_restore)
-    http.post(app, "/api/recycle/empty", h_recycle_empty)
-    http.post(app, "/api/organize/preview", h_organize_preview)
-    http.post(app, "/api/organize/apply", h_organize_apply)
-    http.post(app, "/api/organize/undo", h_organize_undo)
-    http.get(app, "/api/template/preview", h_template_preview)
-    http.post(app, "/api/import/parse", h_import_parse)
-    http.post(app, "/api/import/link", h_import_link)
-    http.post(app, "/api/import/match", h_import_match)
-    http.get(app, "/api/template", h_template)
+    rget(app, "/", h_index)
+    rget(app, "/index.html", h_index)
+    http.get(app, GATEWAY_PREFIX, h_index)
+    rget(app, "/api/health", h_health)
+    rget(app, "/api/auth/status", h_auth_status)
+    rpost(app, "/api/login", h_login)
+    rpost(app, "/api/auth/logout", h_logout)
+    rpost(app, "/api/auth/password", h_password)
+    rpost(app, "/api/auth/logout-all", h_logout_all)
+    rget(app, "/api/config", h_config)
+    rget(app, "/api/search", h_search)
+    rpost(app, "/api/download", h_download)
+    rget(app, "/api/tasks", h_tasks)
+    rpost(app, "/api/tasks/cancel", h_tasks_cancel)
+    rpost(app, "/api/tasks/clear", h_tasks_clear)
+    rget(app, "/api/history", h_history)
+    rpost(app, "/api/history/clear", h_history_clear)
+    rpost(app, "/api/history/delete", h_history_delete)
+    rpost(app, "/api/history/retry", h_history_retry)
+    rget(app, "/api/settings", h_settings_get)
+    rpost(app, "/api/settings", h_settings_save)
+    rget(app, "/api/roots", h_roots)
+    rpost(app, "/api/roots/add", h_roots_add)
+    rpost(app, "/api/roots/update", h_roots_update)
+    rpost(app, "/api/roots/remove", h_roots_remove)
+    rget(app, "/api/dirs", h_dirs)
+    rget(app, "/api/files", h_files)
+    rpost(app, "/api/files/delete", h_files_delete)
+    rget(app, "/api/file", h_file)
+    rget(app, "/api/library", h_library)
+    rpost(app, "/api/library/health", h_library_health)
+    rpost(app, "/api/library/complete", h_library_complete)
+    rget(app, "/api/library/complete/status", h_library_complete_status)
+    rpost(app, "/api/library/dedupe", h_library_dedupe)
+    rpost(app, "/api/library/upgrade/preview", h_library_upgrade_preview)
+    rpost(app, "/api/library/upgrade/apply", h_library_upgrade_apply)
+    rget(app, "/api/library/upgrade/status", h_library_upgrade_status)
+    rget(app, "/api/recycle", h_recycle_list)
+    rpost(app, "/api/recycle/restore", h_recycle_restore)
+    rpost(app, "/api/recycle/empty", h_recycle_empty)
+    rpost(app, "/api/organize/preview", h_organize_preview)
+    rpost(app, "/api/organize/apply", h_organize_apply)
+    rpost(app, "/api/organize/undo", h_organize_undo)
+    rget(app, "/api/template/preview", h_template_preview)
+    rpost(app, "/api/import/parse", h_import_parse)
+    rpost(app, "/api/import/link", h_import_link)
+    rpost(app, "/api/import/match", h_import_match)
+    rget(app, "/api/template", h_template)
     return app
 }
 
@@ -633,7 +702,10 @@ main() {
         if exe != "" { pub = exe }
     }
     var app = build_app()
-    if dirs.exists(pub) { http.static(app, "/", pub) }
+    gIndexPath = dirs.join(pub, "index.html")
+    if not files.exists(gIndexPath) {
+        print("[warn] 未找到前端文件：" + gIndexPath + "\n")
+    }
     print("[LenoMusic-Web] v" + st.APP_VERSION + " listening on http://" + host + ":" + _str(port)
           + "  data=" + st.data_dir() + "  downloads=" + st.out_dir() + "\n")
     http.serve(app, host, port)

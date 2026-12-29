@@ -1,4 +1,4 @@
-# 飞牛 fnOS 部署说明（v0.2.0）
+# 飞牛 fnOS 部署说明（v0.2.1）
 
 ## 方式一：Docker Compose（当前推荐）
 
@@ -75,6 +75,13 @@ fnpack build --directory fnos --nosign
    fnpack build --directory fnos
    ```
 
+### 统一网关（手机 App / 远程访问）
+
+fpk 通过飞牛**统一网关**接入：`app/ui/config` 声明 `gatewayPrefix=/app/lenomusic-web` 与 `gatewaySocket=lenomusic-web.sock`，`cmd/main` 启动 `fnos-bridge`（静态编译小工具）把 Unix Socket 转发到本机 `127.0.0.1:18333`。访问地址为 `http://<NAS>/app/lenomusic-web`（或飞牛桌面/手机 App 内打开），远程访问由飞牛网关转发，不再依赖单独暴露 18333 端口。
+
+- 应用仍保留自己的访问口令（默认 `admin / 123admin456`）。
+- `config/resource` 声明 `trim.file.sharedAccess` 与 `trim.file.userAccess`，用于在目录选择器里读取飞牛已授权给本应用的目录；目录选择器只显示这些授权目录与应用自己的数据/下载目录。
+
 ### fpk 结构
 
 ```
@@ -86,6 +93,7 @@ fnos/
 ├── app/ui/config            桌面入口：iframe + 端口服务（18333）+ 手机容器样式
 ├── app/ui/images/icon_*.png
 ├── app/server/lenomusic-web Linux x64 单文件二进制
+├── app/server/fnos-bridge   网关桥接（Unix Socket → 127.0.0.1:18333）静态二进制
 ├── app/server/public/       前端单页
 ├── cmd/main                 start / stop / status 生命周期脚本
 ├── cmd/*_init|*_callback    其余生命周期钩子
