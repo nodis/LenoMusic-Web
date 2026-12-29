@@ -1,0 +1,33 @@
+LenoMusic-Web
+Copyright 2026 nodis and contributors
+
+This project is a community web/NAS edition of LenoMusic and is NOT an
+official project of the LenoMusic authors.
+
+It includes or adapts code from the following Apache-2.0 licensed projects:
+
+  LenoMusic
+  https://github.com/cheng8214/LenoMusic
+  Copyright the LenoMusic authors
+  Licensed under the Apache License, Version 2.0
+
+  LenoLang
+  https://github.com/cheng8214/LenoLang
+  Copyright the LenoLang authors
+  Licensed under the Apache License, Version 2.0
+
+Modifications made by LenoMusic-Web:
+  - Reuse of the core search/download/import/match/template/history/library
+    modules from LenoMusic in a headless LenoHTTP web server.
+  - New web UI, HTTP API, Docker image and fnOS fpk packaging.
+
+Engineering structure and UX ideas were inspired by:
+
+  Deen Music Downloader
+  https://github.com/chongya369/music-downloader
+
+No source code from Deen Music Downloader is copied unless explicitly noted
+with its license. Its account/login/VIP/Apple Music (AMDL, AGPL-3.0) features
+are NOT included in this project.
+
+Full license texts are provided in the LICENSE file.
