@@ -1,0 +1,997 @@
+// lib2.leno — v0.2 音乐库能力：多根目录扫描 / 体检（音频·歌词·封面·标签·重复）/
+//              补全（LRCLIB 歌词 + 封面 + 可选内嵌）/ 回收站 / 整理迁移 / 模板预览
+import dirs
+import files
+import strings
+import times
+import jsons
+import threads
+import "Web" as web
+import "HTTP" as http
+import "Music" as audio
+import "../core/library.leno" as lib
+import "../core/dl_history.leno" as hist
+import "../core/name_template.leno" as ntpl
+import "./state.leno" as st
+import "./roots.leno" as roots
+
+// ==================== 路径 / 旁车 ====================
+func is_audio_name(string nm): bool {
+    string low = nm.to_lower()
+    Array[string] exts = [".mp3", ".flac", ".wav", ".m4a", ".ape", ".ogg", ".aac", ".opus", ".wma"]
+    for exts to e { if low.ends_with(e) { return true } }
+    return false
+}
+
+func stem_of(string p): string {
+    string base = dirs.basename(p)
+    string ext = dirs.extname(p)
+    if ext == "" { return base }
+    return base.slice(0, base.len() - ext.len() - 1)
+}
+
+export func lrc_path_of(string p): string {
+    return dirs.join(dirs.dirname(p), stem_of(p) + ".lrc")
+}
+
+export func cover_path_of(string p): string {
+    return dirs.join(dirs.dirname(p), stem_of(p) + ".jpg")
+}
+
+export func side_lrc(string p): string {
+    Array[string] cands = [lrc_path_of(p), p + ".lrc"]
+    for cands to c {
+        if files.exists(c) { return c }
+    }
+    return ""
+}
+
+export func side_cover(string p): string {
+    string stem = dirs.join(dirs.dirname(p), stem_of(p))
+    Array[string] cands = [stem + ".jpg", stem + ".jpeg", stem + ".png", stem + ".webp"]
+    for cands to c {
+        if files.exists(c) { return c }
+    }
+    return ""
+}
+
+func file_size(string p): int {
+    try {
+        var s = dirs.stat(p)
+        if s.exists { return _int(s.size) }
+    } catch e {
+        return 0
+    }
+    return 0
+}
+
+func read_tag_safe(string p): audio.TagInfo {
+    try { return audio.readTag(p) } catch e { return new audio.TagInfo() }
+}
+
+func copy_file(string src, string dst): bool {
+    try {
+        string raw = ""
+        var f = files.open(src, "rb")
+        if f == null { return false }
+        raw = f.read()
+        f.close()
+        string nd = dirs.dirname(dst)
+        if not dirs.exists(nd) { dirs.mkdir_p(nd) }
+        files.write(dst, raw)
+        return file_size(dst) > 0
+    } catch e {
+        return false
+    }
+}
+
+// ==================== 扫描 ====================
+func collect_paths(string root, bool recursive): Array[string] {
+    Array[string] out = []
+    if not dirs.exists(root) { return out }
+    if recursive {
+        try { out = lib.collect_audio(root) } catch e { out = [] }
+        return out
+    }
+    try {
+        Array[string] names = []
+        for dirs.listdir(root) to nm0 {
+            string nm = _str(nm0)
+            if nm == "" or nm.starts_with(".") or nm.starts_with("@") { continue }
+            string p = dirs.join(root, nm)
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if not isd and is_audio_name(nm) { names.add(nm) }
+        }
+        names.sort()
+        for names to nm2 { out.add(dirs.join(root, nm2)) }
+    } catch e {
+        return out
+    }
+    return out
+}
+
+export func scan(string rootPath, bool recursive, bool withHistory): Array[Array[string]] {
+    Array[string] paths = collect_paths(rootPath, recursive)
+    Array[Array[string]] rows = []
+    for paths to p {
+        Array[string] one = []
+        try { one = lib.scan_one(p) } catch e { one = [] }
+        if one.len() > 0 { rows.add(one) }
+    }
+    try { lib.mark_keeps(rows) } catch e { print("[warn] 重复分组标记失败：" + _str(e) + "\n") }
+    return rows
+}
+
+// ==================== 体检 ====================
+// 返回 [{path, song, cat, level, issue, detail, fixable}]
+export func health(string rootPath, bool recursive): Dict {
+    Array[Array[string]] rows = scan(rootPath, recursive, true)
+    // 分组计数
+    Dict[string, int] cnts = {}
+    int z = 0
+    while z < rows.len() {
+        string k = lib.lib_key(rows[z])
+        if k != "" and k != "||" {
+            if cnts.has(k) { cnts[k] = cnts[k] + 1 } else { cnts[k] = 1 }
+        }
+        z = z + 1
+    }
+    Array[Dict] issues = []
+    Dict[string, int] summary = {audio: 0, lyric: 0, cover: 0, tag: 0, dup: 0}
+    int i = 0
+    while i < rows.len() {
+        Array[string] r = rows[i]
+        string p = lib.lib_path(r)
+        string song = lib.lib_title(r) + " - " + lib.lib_artist(r)
+        int rank = lib.lib_rank(r)
+        int sz = lib.lib_size(r)
+        int dur = lib.lib_dur(r)
+        audio.TagInfo tg = read_tag_safe(p)
+        string lrc = side_lrc(p)
+        string cov = side_cover(p)
+        bool hasLrc = lrc != ""
+        bool hasCov = cov != ""
+        bool embLrc = tg.ok and tg.lyric.trim() != ""
+        bool embCov = tg.ok and tg.picBytes > 0
+
+        // ---- 音频质量 ----
+        if sz > 0 and sz < 102400 {
+            issues.add({path: p, song: song, cat: "audio", level: "建议", issue: "文件过小（可能损坏）", detail: "只有 " + strings.fmt_size(sz), fixable: false})
+            summary["audio"] = summary["audio"] + 1
+        }
+        if dur <= 0 {
+            issues.add({path: p, song: song, cat: "audio", level: "提示", issue: "无法读取时长", detail: "标签或文件可能损坏", fixable: false})
+            summary["audio"] = summary["audio"] + 1
+        } eif dur < 20 {
+            issues.add({path: p, song: song, cat: "audio", level: "建议", issue: "时长异常", detail: "只有 " + _str(dur) + " 秒", fixable: false})
+            summary["audio"] = summary["audio"] + 1
+        }
+        if rank == 0 {
+            issues.add({path: p, song: song, cat: "audio", level: "提示", issue: "音质未知", detail: "无法判断码率", fixable: false})
+            summary["audio"] = summary["audio"] + 1
+        } eif rank <= 2 {
+            issues.add({path: p, song: song, cat: "audio", level: "建议", issue: "音质偏低", detail: lib.lib_qname(r) + "，可尝试升级", fixable: false})
+            summary["audio"] = summary["audio"] + 1
+        }
+
+        // ---- 歌词 ----
+        if not hasLrc and not embLrc {
+            issues.add({path: p, song: song, cat: "lyric", level: "建议", issue: "缺失歌词", detail: "旁车与内嵌都没有", fixable: true})
+            summary["lyric"] = summary["lyric"] + 1
+        } eif hasLrc and not embLrc {
+            string text = ""
+            try { text = files.read(lrc) } catch e { text = "" }
+            if text.trim() == "" {
+                issues.add({path: p, song: song, cat: "lyric", level: "建议", issue: "歌词文件为空", detail: lrc, fixable: true})
+                summary["lyric"] = summary["lyric"] + 1
+            } eif text.find("[") < 0 {
+                issues.add({path: p, song: song, cat: "lyric", level: "提示", issue: "歌词无时间轴", detail: "纯文本歌词，无法滚动", fixable: true})
+                summary["lyric"] = summary["lyric"] + 1
+            }
+        } eif not hasLrc and embLrc {
+            issues.add({path: p, song: song, cat: "lyric", level: "提示", issue: "已内嵌歌词（无旁车）", detail: "可提取为 .lrc 旁车", fixable: true})
+            summary["lyric"] = summary["lyric"] + 1
+        }
+
+        // ---- 封面 ----
+        if not hasCov and not embCov {
+            issues.add({path: p, song: song, cat: "cover", level: "提示", issue: "缺失封面", detail: "旁车与内嵌都没有", fixable: true})
+            summary["cover"] = summary["cover"] + 1
+        } eif hasCov and file_size(cov) < 4096 {
+            issues.add({path: p, song: song, cat: "cover", level: "提示", issue: "封面文件过小", detail: "可能已损坏，建议重新补全", fixable: true})
+            summary["cover"] = summary["cover"] + 1
+        } eif not hasCov and embCov {
+            issues.add({path: p, song: song, cat: "cover", level: "提示", issue: "已内嵌封面（无旁车）", detail: "可提取为 .jpg 旁车", fixable: true})
+            summary["cover"] = summary["cover"] + 1
+        }
+
+        // ---- 标签 ----
+        if lib.lib_title(r) == "" or lib.lib_artist(r) == "" {
+            string miss = ""
+            if lib.lib_title(r) == "" { miss = "歌名" }
+            if lib.lib_artist(r) == "" {
+                if miss != "" { miss = miss + " / " }
+                miss = miss + "歌手"
+            }
+            issues.add({path: p, song: song, cat: "tag", level: "提示", issue: "标签缺失", detail: "缺少：" + miss, fixable: false})
+            summary["tag"] = summary["tag"] + 1
+        }
+        if lib.lib_album(r) == "" {
+            issues.add({path: p, song: song, cat: "tag", level: "提示", issue: "缺少专辑信息", detail: "可补全标签或忽略", fixable: false})
+            summary["tag"] = summary["tag"] + 1
+        }
+
+        // ---- 重复 ----
+        string key = lib.lib_key(r)
+        int cnt = 1
+        if key != "" and cnts.has(key) { cnt = cnts[key] }
+        if cnt > 1 {
+            if lib.lib_keep(r) {
+                issues.add({path: p, song: song, cat: "dup", level: "提示", issue: "重复组（保留项）", detail: "同曲共 " + _str(cnt) + " 个文件，这个音质最好", fixable: false})
+            } else {
+                issues.add({path: p, song: song, cat: "dup", level: "建议", issue: "重复文件", detail: "同曲共 " + _str(cnt) + " 个，可移到回收站", fixable: false})
+            }
+            summary["dup"] = summary["dup"] + 1
+        }
+        i = i + 1
+    }
+    return {issues: issues, summary: summary, scanned: rows.len()}
+}
+
+// ==================== 补全 ====================
+func lrclib_fetch(string title, string artist, string album, int duration): string {
+    if title == "" { return "" }
+    string url = "https://lrclib.net/api/get?track_name=" + http.urlEncode(title) + "&artist_name=" + http.urlEncode(artist)
+    if album != "" { url = url + "&album_name=" + http.urlEncode(album) }
+    if duration > 0 { url = url + "&duration=" + _str(duration) }
+    string body = ""
+    try {
+        var r = web.get(url)
+        if r.statusCode == 200 { body = r.body }
+    } catch e {
+        return ""
+    }
+    if body.trim() == "" { return "" }
+    try {
+        var v = jsons.decode(body)
+        if v is Dict => d {
+            string syn = _str(d.get("syncedLyrics", "")).trim()
+            if syn != "" { return syn }
+            string plain = _str(d.get("plainLyrics", "")).trim()
+            if plain != "" { return plain }
+        }
+    } catch e {
+        return ""
+    }
+    return ""
+}
+
+func itunes_cover_url(string title, string artist): string {
+    string q = (artist + " " + title).trim()
+    if q == "" { return "" }
+    string url = "https://itunes.apple.com/search?term=" + http.urlEncode(q) + "&entity=song&limit=1"
+    string body = ""
+    try {
+        var r = web.get(url)
+        if r.statusCode == 200 { body = r.body }
+    } catch e {
+        return ""
+    }
+    try {
+        var v = jsons.decode(body)
+        if v is Dict => d {
+            var arr = d.get("results", [])
+            if arr is Array => a0 {
+                if a0.len() > 0 {
+                    var one = a0[0]
+                    if one is Dict => od {
+                        string art = _str(od.get("artworkUrl100", ""))
+                        if art != "" {
+                            art = art.replace("100x100bb", "600x600bb")
+                            return art
+                        }
+                    }
+                }
+            }
+        }
+    } catch e {
+        return ""
+    }
+    return ""
+}
+
+func download_bytes(string url, string dest): bool {
+    if url == "" { return false }
+    string raw = ""
+    try {
+        var r = web.get(url)
+        if r.statusCode >= 200 and r.statusCode < 300 { raw = r.rawBody() }
+    } catch e {
+        return false
+    }
+    if raw.byte_len() < 4096 { return false }
+    string jpg = strings.from_bytes([0xFF, 0xD8, 0xFF])
+    string png = strings.from_bytes([0x89, 0x50, 0x4E, 0x47])
+    if raw.byte_slice(0, 2) != jpg and raw.byte_slice(0, 3) != png { return false }
+    try {
+        files.write(dest, raw)
+        return true
+    } catch e {
+        return false
+    }
+}
+
+func backup_for_embed(string path, string rootPath): string {
+    string day = times.format(times.now(), "%Y-%m-%d")
+    string dst = dirs.join(rootPath, ".recycle/embed-backup/" + day + "/" + dirs.basename(path))
+    if files.exists(dst) { return dst }
+    if copy_file(path, dst) { return dst }
+    return ""
+}
+
+// 补全单个文件。mode: sidecar / sidecar+embed / embed
+// 返回 {ok, msg, lyric, cover, embed}
+export func complete_one(string path, string mode): Dict {
+    string rootPath = ""
+    int ri = roots.owner_of(path)
+    if ri >= 0 { rootPath = roots.path_at(ri) }
+    if rootPath == "" { return {ok: false, msg: "不在已配置的音乐库根目录内"} }
+    if roots.readonly_at(ri) { return {ok: false, msg: "该根目录为只读，不能补全"} }
+    if not files.exists(path) { return {ok: false, msg: "文件不存在"} }
+    Array[string] row = []
+    try { row = lib.scan_one(path) } catch e { return {ok: false, msg: "无法读取文件信息"} }
+    string title = lib.lib_title(row)
+    string artist = lib.lib_artist(row)
+    string album = lib.lib_album(row)
+    int dur = lib.lib_dur(row)
+
+    audio.TagInfo tg = read_tag_safe(path)
+    string lrcFile = side_lrc(path)
+    string covFile = side_cover(path)
+    bool gotLrc = false
+    bool gotCov = false
+    string lrcText = ""
+    string note = ""
+
+    // 已有内嵌但无旁车：提取为旁车
+    if lrcFile == "" and tg.ok and tg.lyric.trim() != "" {
+        lrcText = tg.lyric
+        lrcFile = lrc_path_of(path)
+        try {
+            files.write(lrcFile, lrcText)
+            gotLrc = true
+            note = note + "歌词已提取自内嵌；"
+        } catch e {
+            lrcText = ""
+        }
+    }
+
+    // 歌词：缺失，或旁车为空 / 无时间轴 → 查 LRCLIB 补全
+    bool lrcBad = false
+    if lrcFile == "" or not files.exists(lrcFile) {
+        lrcBad = true
+    } else {
+        if lrcText == "" { try { lrcText = files.read(lrcFile) } catch e { lrcText = "" } }
+        string lt = lrcText.trim()
+        if lt == "" or lt.find("[") < 0 { lrcBad = true }
+    }
+    if lrcBad {
+        string lrc = lrclib_fetch(title, artist, album, dur)
+        if lrc != "" {
+            lrcText = lrc
+            lrcFile = lrc_path_of(path)
+            try {
+                files.write(lrcFile, lrc)
+                gotLrc = true
+                note = note + "歌词来自 LRCLIB；"
+            } catch e {
+                lrcFile = ""
+            }
+        }
+    }
+
+    // 封面：缺失，或旁车过小（疑似损坏）→ iTunes 搜索
+    bool covBad = false
+    if covFile == "" {
+        covBad = true
+    } eif file_size(covFile) < 4096 {
+        covBad = true
+    }
+    if covBad {
+        string curl = itunes_cover_url(title, artist)
+        if curl != "" {
+            string dest = cover_path_of(path)
+            if download_bytes(curl, dest) {
+                covFile = dest
+                gotCov = true
+                note = note + "封面来自 iTunes；"
+            }
+        }
+    }
+
+    bool wantEmbed = (mode == "embed" or mode == "sidecar+embed")
+    bool embedded = false
+    if wantEmbed {
+        string ext = dirs.extname(path).to_lower()
+        if ext != ".mp3" and ext != ".flac" {
+            note = note + "内嵌仅支持 MP3 / FLAC；"
+        } else {
+            string embCov = covFile
+            string lyr = lrcText
+            if lyr == "" and lrcFile != "" {
+                try { lyr = files.read(lrcFile) } catch e { lyr = "" }
+            }
+            if embCov != "" or lyr != "" {
+                string bak = backup_for_embed(path, rootPath)
+                string wmsg = ""
+                try {
+                    wmsg = audio.writeTag(path, title, artist, embCov, lyr, album)
+                } catch e {
+                    wmsg = "内嵌异常：" + _str(e)
+                }
+                if wmsg == "" {
+                    embedded = true
+                    note = note + "已内嵌"
+                    if bak != "" { note = note + "（原文件已备份到 .recycle/embed-backup）" }
+                    note = note + "；"
+                } else {
+                    note = note + "内嵌失败：" + wmsg + "；"
+                }
+            }
+        }
+    }
+
+    // 纯内嵌模式：临时旁车删掉（只留内嵌）
+    if mode == "embed" {
+        if gotLrc and lrcFile != "" { try { files.delete(lrcFile) } catch e { print("[warn] 删除临时歌词失败\n") } }
+        if gotCov and covFile != "" { try { files.delete(covFile) } catch e { print("[warn] 删除临时封面失败\n") } }
+    }
+
+    bool ok = gotLrc or gotCov or embedded
+    if not ok {
+        return {ok: false, msg: "未找到可补全的歌词或封面", lyric: false, cover: false, embed: false}
+    }
+    if note == "" { note = "已完成" }
+    return {ok: true, msg: note, lyric: gotLrc, cover: gotCov, embed: embedded}
+}
+
+// ==================== 补全后台任务 ====================
+export struct CompJob {
+    bool running = false
+    int total = 0
+    int done = 0
+    string current = ""
+    string mode = "sidecar"
+    Array[Dict] results = []
+    Channel? ch = null
+    Thread? worker = null
+}
+
+export var gComp = new CompJob()
+
+func comp_worker(Array[string] paths, string mode, Channel ch): int {
+    for paths to p {
+        try { ch.try_send(["cur", p, "0", ""]) } catch e { print("[warn] comp send\n") }
+        Dict r = {ok: false, msg: "未知错误"}
+        try {
+            r = complete_one(p, mode)
+        } catch e {
+            r = {ok: false, msg: "异常：" + _str(e)}
+        }
+        string okflag = "0"
+        if _str(r.get("ok", false)) == "true" { okflag = "1" }
+        try {
+            ch.try_send(["item", p, okflag, _str(r.get("msg", "")), _str(r.get("lyric", false)), _str(r.get("cover", false)), _str(r.get("embed", false))])
+        } catch e2 {
+            print("[warn] comp send2\n")
+        }
+    }
+    try { ch.try_send(["done", "", "0", ""]) } catch e { print("[warn] comp send done\n") }
+    return 0
+}
+
+export func start_complete(Array[string] paths, string mode): bool {
+    if gComp.running { return false }
+    if paths.len() == 0 { return false }
+    if paths.len() > 200 { return false }
+    if mode != "sidecar" and mode != "sidecar+embed" and mode != "embed" { mode = "sidecar" }
+    gComp.running = true
+    gComp.total = paths.len()
+    gComp.done = 0
+    gComp.current = ""
+    gComp.mode = mode
+    gComp.results = []
+    gComp.ch = threads.channel(4096)
+    gComp.worker = threads.start(comp_worker, paths, mode, gComp.ch)
+    return true
+}
+
+export func poll_complete() {
+    if gComp.ch is Channel => ch {
+        var m = ch.try_receive()
+        int n = 0
+        while m != null and n < 2000 {
+            if m is Array => mv {
+                string kind = _str(mv[0])
+                if kind == "cur" {
+                    gComp.current = _str(mv[1])
+                } eif kind == "item" {
+                    gComp.done = gComp.done + 1
+                    gComp.results.add({
+                        path: _str(mv[1]), ok: _str(mv[2]) == "1", msg: _str(mv[3]),
+                        lyric: _str(mv[4]) == "true", cover: _str(mv[5]) == "true", embed: _str(mv[6]) == "true"
+                    })
+                } eif kind == "done" {
+                    gComp.current = ""
+                }
+            }
+            m = ch.try_receive()
+            n = n + 1
+        }
+    }
+    if gComp.running and gComp.worker is Thread => t {
+        if t.state() != "running" {
+            try { t.join() } catch e { print("[warn] comp worker: " + _str(e) + "\n") }
+            gComp.running = false
+            gComp.worker = null
+            gComp.ch = null
+            gComp.current = ""
+        }
+    }
+}
+
+export func comp_state(): Dict {
+    return {running: gComp.running, total: gComp.total, done: gComp.done, current: gComp.current, mode: gComp.mode, results: gComp.results}
+}
+
+// ==================== 回收站 ====================
+export func recycle_ensure(string rootPath): string {
+    string rc = dirs.join(rootPath, ".recycle")
+    try {
+        if not dirs.exists(rc) { dirs.mkdir_p(rc) }
+        // 让音乐刮削器（Plex / Jellyfin / Emby / 飞牛媒体库）忽略回收目录
+        string nm = dirs.join(rc, ".nomedia")
+        if not files.exists(nm) { files.write(nm, " ") }
+        string px = dirs.join(rc, ".plexignore")
+        if not files.exists(px) { files.write(px, "*\n") }
+    } catch e {
+        print("[warn] 创建回收站失败：" + _str(e) + "\n")
+    }
+    return rc
+}
+
+export func recycle_move(string rootPath, string path): string {
+    string rc = recycle_ensure(rootPath)
+    string day = times.format(times.now(), "%Y-%m-%d")
+    string rel = dirs.basename(path)
+    if roots.is_within(path, rootPath) {
+        string rp = roots.clean_path(rootPath)
+        if path.starts_with(rp + "/") { rel = path.slice(rp.len() + 1, path.len() - 1) }
+    }
+    string target = dirs.join(dirs.join(rc, day), rel)
+    try {
+        if files.exists(target) { return "" }
+        if not dirs.exists(dirs.dirname(target)) { dirs.mkdir_p(dirs.dirname(target)) }
+        dirs.rename(path, target)
+        // 旁车一起移动（歌词 / 封面）
+        Array[string] sides = [lrc_path_of(path), cover_path_of(path)]
+        for sides to sp {
+            if files.exists(sp) {
+                string t2 = dirs.join(dirs.join(rc, day), rel)
+                t2 = dirs.join(dirs.dirname(t2), dirs.basename(sp))
+                try { if not files.exists(t2) { dirs.rename(sp, t2) } } catch e { print("[warn] 旁车移动失败：" + sp + "\n") }
+            }
+        }
+        try { hist.mark_status(path, "已回收") } catch e { return target }
+        return target
+    } catch e {
+        return ""
+    }
+}
+
+func walk_recycle(string dir, string base, int depth, Array[Dict] out) {
+    if depth > 4 { return }
+    try {
+        for dirs.listdir(dir) to nm0 {
+            string nm = _str(nm0)
+            if nm == "" or nm.starts_with(".") { continue }
+            string p = dirs.join(dir, nm)
+            string rel = p
+            if p.starts_with(base + "/") { rel = p.slice(base.len() + 1, p.len() - 1) }
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if isd {
+                walk_recycle(p, base, depth + 1, out)
+            } else {
+                out.add({rel: rel, name: nm, size: file_size(p), sizetext: strings.fmt_size(file_size(p)), isAudio: is_audio_name(nm)})
+            }
+        }
+    } catch e {
+        return
+    }
+}
+
+export func recycle_list(string rootPath): Array[Dict] {
+    string rc = dirs.join(rootPath, ".recycle")
+    Array[Dict] out = []
+    if not dirs.exists(rc) { return out }
+    walk_recycle(rc, rc, 0, out)
+    return out
+}
+
+export func recycle_restore(string rootPath, string rel): Dict {
+    string rc = dirs.join(rootPath, ".recycle")
+    string r = roots.clean_path(rel)
+    if r == "" { return {ok: false, error: "非法路径"} }
+    string src = dirs.join(rc, r)
+    if not files.exists(src) { return {ok: false, error: "文件不存在"} }
+    // rel = 日期/子路径/文件 → 回到 root/子路径/文件
+    Array[string] segs = r.split("/")
+    string after = ""
+    int i = 1
+    while i < segs.len() {
+        if after != "" { after = after + "/" }
+        after = after + _str(segs[i])
+        i = i + 1
+    }
+    if after == "" { return {ok: false, error: "非法回收路径"} }
+    string dst = dirs.join(rootPath, after)
+    if files.exists(dst) { return {ok: false, error: "目标位置已有同名文件"} }
+    try {
+        if not dirs.exists(dirs.dirname(dst)) { dirs.mkdir_p(dirs.dirname(dst)) }
+        dirs.rename(src, dst)
+        return {ok: true, path: dst}
+    } catch e {
+        return {ok: false, error: "还原失败：" + _str(e)}
+    }
+}
+
+func rm_rf(string dir) {
+    try {
+        for dirs.listdir(dir) to nm0 {
+            string nm = _str(nm0)
+            if nm == "" { continue }
+            string p = dirs.join(dir, nm)
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if isd { rm_rf(p) } else { try { files.delete(p) } catch e { print("[warn] 删除失败：" + p + "\n") } }
+        }
+    } catch e {
+        return
+    }
+}
+
+export func recycle_empty(string rootPath): Dict {
+    string rc = dirs.join(rootPath, ".recycle")
+    if not dirs.exists(rc) { return {ok: true, removed: 0} }
+    int n = 0
+    try {
+        for dirs.listdir(rc) to nm0 {
+            string nm = _str(nm0)
+            if nm == ".nomedia" or nm == ".plexignore" or nm == "embed-backup" { continue }
+            string p = dirs.join(rc, nm)
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if isd {
+                rm_rf(p)
+                try { dirs.delete(p) } catch e { print("[warn] 删除目录失败：" + p + "\n") }
+            } else {
+                try { files.delete(p) } catch e { print("[warn] 删除失败：" + p + "\n") }
+            }
+            n = n + 1
+        }
+    } catch e {
+        return {ok: false, error: _str(e)}
+    }
+    return {ok: true, removed: n}
+}
+
+// ==================== 整理迁移 ====================
+func _is_true(any v): bool {
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    return _str(v) == "true" or _str(v) == "1"
+}
+
+func first_or(string s, string def): string {
+    if s.trim() == "" { return def }
+    return s.trim()
+}
+
+func ctx_for(Array[string] row, string path, Array[Array[string]] recs): Dict[string, string] {
+    string title = lib.lib_title(row)
+    string artist = lib.lib_artist(row)
+    string album = lib.lib_album(row)
+    string ext = lib.lib_ext(row).to_lower()
+    if ext.starts_with(".") { ext = ext.slice(1, ext.len() - 1) }
+    string platform = ""
+    string playlist = ""
+    string albYear = ""
+    // 从下载历史找同路径记录（拿平台 / 歌单）
+    for recs to r {
+        if hist.hpath(r) == path {
+            platform = hist.hsrc(r)
+            playlist = hist.hplaylist(r)
+            break
+        }
+    }
+    int mtime = 0
+    try {
+        var s = dirs.stat(path)
+        mtime = _int(s.mtime)
+    } catch e {
+        mtime = times.now()
+    }
+    string y = times.format(mtime, "%Y")
+    string m = times.format(mtime, "%m")
+    string d = times.format(mtime, "%d")
+    string initial = ""
+    if artist != "" { initial = artist.slice(0, 1) }
+    return {
+        title: ntpl.sanitize(title), artist: ntpl.sanitize(artist), artists: ntpl.sanitize(artist),
+        album: ntpl.sanitize(album), year: y, year2: y, month: m, day: d, date: y + "-" + m + "-" + d,
+        album_year: albYear, platform: platform, quality: lib.lib_qname(row), playlist: ntpl.sanitize(playlist),
+        track: "", ext: ext, artist_initial: initial
+    }
+}
+
+func plan_one(string rootPath, string p, Array[string] row, string pathTpl, string nameTpl, Array[Array[string]] recs): Array[string] {
+    string ext = lib.lib_ext(row).to_lower()
+    if ext.starts_with(".") { ext = ext.slice(1, ext.len() - 1) }
+    Dict[string, string] ctx = ctx_for(row, p, recs)
+    string dirRel = ""
+    if pathTpl.trim() != "" {
+        dirRel = ntpl.render(pathTpl, ctx)
+    }
+    // 清理每一段目录名
+    Array[string] segs = dirRel.split("/")
+    Array[string] clean = []
+    for segs to sg {
+        string s = ntpl.sanitize(_str(sg))
+        if s != "" and s != "." { clean.add(s) }
+    }
+    string outDir = rootPath
+    for clean to c { outDir = dirs.join(outDir, c) }
+    string baseName = ""
+    if nameTpl.trim() != "" {
+        baseName = ntpl.render(nameTpl, ctx)
+        baseName = ntpl.sanitize(baseName)
+    } else {
+        baseName = stem_of(p)
+    }
+    if baseName == "" { baseName = stem_of(p) }
+    bool hasExt = baseName.to_lower().ends_with("." + ext)
+    string newName = baseName + "." + ext
+    if hasExt { newName = baseName }
+    string target = dirs.join(outDir, newName)
+    return [p, target, ext]
+}
+
+export func organize_preview(string rootPath, string pathTpl, string nameTpl, bool onlyHistory): Dict {
+    string err = ntpl.validate(pathTpl)
+    if err != "" { return {ok: false, error: "目录模板错误：" + err} }
+    string err2 = ntpl.validate(nameTpl)
+    if err2 != "" { return {ok: false, error: "文件名模板错误：" + err2} }
+    if roots.owner_of(rootPath) < 0 { return {ok: false, error: "根目录未配置"} }
+    int oi = roots.owner_of(rootPath)
+    if roots.readonly_at(oi) { return {ok: false, error: "该根目录为只读，不能整理"} }
+    Array[Array[string]] recs = hist.load()
+    Array[Array[string]] rows = scan(rootPath, roots.recursive_at(oi), true)
+    Array[Dict] out = []
+    int change = 0
+    int conflict = 0
+    for rows to r {
+        string p = lib.lib_path(r)
+        bool inHist = false
+        for recs to rc {
+            if hist.hpath(rc) == p { inHist = true; break }
+        }
+        if onlyHistory and not inHist { continue }
+        Array[string] pl = plan_one(rootPath, p, r, pathTpl, nameTpl, recs)
+        string target = pl[1]
+        if target == p { continue }
+        bool conf = files.exists(target)
+        if conf { conflict = conflict + 1 }
+        change = change + 1
+        out.add({"from": p, "to": target, inHistory: inHist, conflict: conf, title: lib.lib_title(r) + " - " + lib.lib_artist(r)})
+    }
+    return {ok: true, rows: out, changes: change, conflicts: conflict}
+}
+
+func move_sidecars(string oldPath, string newPath) {
+    Array[string] sides = [lrc_path_of(oldPath), cover_path_of(oldPath)]
+    for sides to sp {
+        if not files.exists(sp) { continue }
+        string e = dirs.extname(sp)
+        string dst = dirs.join(dirs.dirname(newPath), stem_of(newPath) + e)
+        try {
+            if not files.exists(dst) { dirs.rename(sp, dst) }
+        } catch e2 {
+            print("[warn] 旁车移动失败：" + sp + "\n")
+        }
+    }
+}
+
+func save_undo(Array[Dict] moves) {
+    string p = dirs.join(st.data_dir(), "organize-log.json")
+    Array[Dict] all = []
+    if files.exists(p) {
+        try {
+            var v = jsons.read_file(p)
+            if v is Dict => d {
+                var arr = d.get("logs", [])
+                if arr is Array => a0 {
+                    for a0 to x { if x is Dict => xd { all.add(xd) } }
+                }
+            }
+        } catch e {
+            all = []
+        }
+    }
+    int secs = times.now()
+    all.add({time: times.format(secs, "%Y-%m-%d %H:%M:%S"), moves: moves})
+    while all.len() > 30 { all.remove(0) }
+    try { jsons.write_file(p, {version: 1, logs: all}) } catch e { print("[warn] 写整理日志失败\n") }
+}
+
+export func organize_apply(string rootPath, string pathTpl, string nameTpl, bool onlyHistory): Dict {
+    Dict pv = organize_preview(rootPath, pathTpl, nameTpl, onlyHistory)
+    if not _is_true(pv.get("ok", false)) { return pv }
+    var rows = pv.get("rows", [])
+    Array[Dict] moves = []
+    Array[Dict] fails = []
+    Array[Dict] okRows = []
+    if rows is Array => a0 {
+        for a0 to r {
+            if r is Dict => rd {
+                string srcp = _str(rd.get("from", ""))
+                string dstp = _str(rd.get("to", ""))
+                if srcp == "" or dstp == "" { continue }
+                if files.exists(dstp) {
+                    fails.add({"from": srcp, "to": dstp, error: "目标已存在同名文件"})
+                    continue
+                }
+                try {
+                    if not dirs.exists(dirs.dirname(dstp)) { dirs.mkdir_p(dirs.dirname(dstp)) }
+                    dirs.rename(srcp, dstp)
+                    move_sidecars(srcp, dstp)
+                    try { hist.update_path(srcp, dstp) } catch e { print("[warn] 历史路径更新失败\n") }
+                    moves.add({"old": srcp, "new": dstp})
+                    okRows.add(rd)
+                } catch e {
+                    fails.add({"from": srcp, "to": dstp, error: _str(e)})
+                }
+            }
+        }
+    }
+    if moves.len() > 0 { save_undo(moves) }
+    return {ok: true, moved: moves.len(), failed: fails.len(), fails: fails, rows: okRows}
+}
+
+export func organize_undo(): Dict {
+    string p = dirs.join(st.data_dir(), "organize-log.json")
+    if not files.exists(p) { return {ok: false, error: "没有可撤销的整理记录"} }
+    Array[Dict] logs = []
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            var arr = d.get("logs", [])
+            if arr is Array => a0 {
+                for a0 to x { if x is Dict => xd { logs.add(xd) } }
+            }
+        }
+    } catch e {
+        return {ok: false, error: "整理日志损坏"}
+    }
+    if logs.len() == 0 { return {ok: false, error: "没有可撤销的整理记录"} }
+    var last = logs[logs.len() - 1]
+    Array[Dict] moves = []
+    if last is Dict => ld {
+        var mv = ld.get("moves", [])
+        if mv is Array => a1 {
+            for a1 to x { if x is Dict => xd { moves.add(xd) } }
+        }
+    }
+    int okN = 0
+    int failN = 0
+    // 逆序还原
+    int i = moves.len() - 1
+    while i >= 0 {
+        string oldp = _str(moves[i].get("old", ""))
+        string newp = _str(moves[i].get("new", ""))
+        if newp != "" and files.exists(newp) and not files.exists(oldp) {
+            try {
+                if not dirs.exists(dirs.dirname(oldp)) { dirs.mkdir_p(dirs.dirname(oldp)) }
+                dirs.rename(newp, oldp)
+                move_sidecars(newp, oldp)
+                try { hist.update_path(newp, oldp) } catch e { print("[warn] 历史路径更新失败\n") }
+                okN = okN + 1
+            } catch e {
+                failN = failN + 1
+            }
+        } else {
+            failN = failN + 1
+        }
+        i = i - 1
+    }
+    logs.remove(logs.len() - 1)
+    try { jsons.write_file(p, {version: 1, logs: logs}) } catch e { print("[warn] 写整理日志失败\n") }
+    return {ok: true, restored: okN, failed: failN}
+}
+
+// ==================== 模板预览 ====================
+export func template_preview(Dict d): Dict {
+    string pathTpl = _str(d.get("pathTpl", ""))
+    string nameTpl = _str(d.get("nameTpl", ""))
+    string err = ntpl.validate(pathTpl)
+    if err != "" { return {ok: false, error: "目录模板错误：" + err} }
+    string err2 = ntpl.validate(nameTpl)
+    if err2 != "" { return {ok: false, error: "文件名模板错误：" + err2} }
+    string title = first_or(_str(d.get("title", "")), "晴天")
+    string artist = first_or(_str(d.get("artist", "")), "周杰伦")
+    string album = first_or(_str(d.get("album", "")), "叶惠美")
+    string platform = first_or(_str(d.get("platform", "")), "kuwo")
+    string quality = first_or(_str(d.get("quality", "")), "320K")
+    string playlist = first_or(_str(d.get("playlist", "")), "我的收藏")
+    string ext = first_or(_str(d.get("ext", "")), "mp3")
+    string y = first_or(_str(d.get("year", "")), "2025")
+    string m = first_or(_str(d.get("month", "")), "12")
+    string day = first_or(_str(d.get("day", "")), "29")
+    string initial = ""
+    if artist != "" { initial = artist.slice(0, 1) }
+    Dict[string, string] ctx = {
+        title: ntpl.sanitize(title), artist: ntpl.sanitize(artist), artists: ntpl.sanitize(artist),
+        album: ntpl.sanitize(album), year: y, month: m, day: day, date: y + "-" + m + "-" + day,
+        album_year: y, platform: platform, quality: quality, playlist: ntpl.sanitize(playlist),
+        track: "01", ext: ext, artist_initial: initial
+    }
+    string dirRel = ntpl.render(pathTpl, ctx)
+    Array[string] clean = []
+    for dirRel.split("/") to sg {
+        string s = ntpl.sanitize(_str(sg))
+        if s != "" and s != "." { clean.add(s) }
+    }
+    string dirOut = ""
+    for clean to c {
+        if dirOut == "" { dirOut = c } else { dirOut = dirOut + "/" + c }
+    }
+    string baseName = ""
+    if nameTpl.trim() != "" { baseName = ntpl.sanitize(ntpl.render(nameTpl, ctx)) }
+    if baseName == "" { baseName = ntpl.sanitize(title + " - " + artist) }
+    string filename = baseName + "." + ext
+    if baseName.to_lower().ends_with("." + ext) { filename = baseName }
+    return {ok: true, dir: dirOut, filename: filename}
+}
+
+// ==================== 根目录文件列表（文件页并入音乐库） ====================
+func walk_files(string dir, string base, int depth, Array[Dict] out) {
+    if depth > 6 { return }
+    try {
+        for dirs.listdir(dir) to nm0 {
+            string nm = _str(nm0)
+            if nm == "" or nm.starts_with("@") or nm.starts_with(".") { continue }
+            string p = dirs.join(dir, nm)
+            string rel = p
+            if p.starts_with(base + "/") { rel = p.slice(base.len() + 1, p.len() - 1) }
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if isd {
+                walk_files(p, base, depth + 1, out)
+            } else {
+                string ext = dirs.extname(p).to_lower()
+                if ext.starts_with(".") { ext = ext.slice(1, ext.len() - 1) }
+                out.add({name: nm, rel: rel, path: p, ext: ext, size: file_size(p), sizetext: strings.fmt_size(file_size(p))})
+            }
+        }
+    } catch e {
+        return
+    }
+}
+
+export func list_files_in(string rootPath): Array[Dict] {
+    Array[Dict] out = []
+    if not dirs.exists(rootPath) { return out }
+    walk_files(rootPath, roots.clean_path(rootPath), 0, out)
+    return out
+}

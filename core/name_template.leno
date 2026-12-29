@@ -74,7 +74,7 @@ export func variables(string tpl): Array[string] {
 
 // 合法变量表
 export func is_known(string name): bool {
-    Array[string] ks = ["title", "artist", "artists", "album", "year", "platform", "quality", "playlist", "track"]
+    Array[string] ks = ["title", "artist", "artists", "album", "year", "month", "day", "date", "album_year", "platform", "quality", "playlist", "track", "ext", "artist_initial"]
     for ks to k { if k == name { return true } }
     return false
 }

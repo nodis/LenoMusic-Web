@@ -8,8 +8,9 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./data:/data            # 配置 / 下载历史 / 导入记录
-      - ./downloads:/downloads  # 下载的音乐文件
+      - ./data:/data            # 口令 / 设置 / 下载历史 / 根目录配置
+      - ./downloads:/downloads  # 下载的音乐文件（默认音乐库根目录）
+      # - /vol1/1000/Music:/music:ro   # 可选：挂载自己的音乐目录（只读），再到应用「设置 → 音乐库与补全」添加
     environment:
       - TZ=Asia/Shanghai
       # - PORT=8080

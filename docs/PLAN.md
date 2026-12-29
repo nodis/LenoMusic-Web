@@ -334,3 +334,21 @@ services:
 2. 搭建 `server.leno` + `web/` 最小可运行版本（搜索 + 下载 + Docker Compose）。
 3. 逐步补齐导入歌单、音乐库、fpk。
 4. 所有 GitHub 操作我来做；遇到需要你确认的（仓库公开/私有、名称）再问你。
+
+---
+
+## v0.2.0 实施记录（2026-12-29）
+
+已落地：
+
+- 访问口令（admin / 123admin456，PBKDF2-HMAC-SHA256 哈希，Cookie 会话 30 天，连续 5 次失败锁定 5 分钟，可改密 / 退出所有登录）。
+- 音乐库多根目录（roots.json，每个根目录可设只读 / 含子目录）、目录选择器（只列应用可见目录 + 手动输入入口）。
+- 体检：音频质量 / 歌词 / 封面 / 标签 / 重复五类；区分旁车与内嵌（仅内嵌不报缺失），可筛选、按类型批量、全局补全。
+- 补全：LRCLIB 歌词 + iTunes 封面；默认只写旁车 `.lrc` / `.jpg`；可选「旁车 + 内嵌」「仅内嵌」，内嵌前自动备份到 `.recycle/embed-backup/`；后台任务进度 + 自动复检。
+- 整理：目录模板（平铺 / 歌手 / 歌手+专辑 / 平台 / 歌单 / 年月 / 年份）、文件名模板、变量扩展、预览、冲突提示、执行、撤销（organize-log.json）。
+- 回收站：`.recycle/日期/`，写入 `.nomedia` 与 `.plexignore`，支持列表 / 还原 / 清空。
+- 界面：C+ 黑白极简、四个一级入口（发现 / 下载 / 音乐库 / 设置）、响应式（≥1180 侧栏 / 900–1179 图标栏 / <900 底部 Tab）、iframe 适配、登录页、下载进度胶囊。
+- 飞牛 fpk：`fnos/` 项目（manifest / config / cmd / wizard / app/ui / 图标），`scripts/build-fpk.sh`，`docs/STORE.md` 商店文案。
+- Docker：`Dockerfile`、`docker-compose.yml`、ghcr 工作流沿用；新增 `XDG_CONFIG_HOME=/data` 已配置。
+
+未做（按约定）：ReplayGain、播放列表 / 收藏 / 订阅歌单 / 定时同步、桌面快捷键；统一网关（Unix Socket）留待后续评估。

@@ -1,0 +1,3 @@
+#!/bin/sh
+# LenoMusic-Web — 卸载后钩子（purge 兜底，与 Deen 相同的安全白名单思路）
+exit 0

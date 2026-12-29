@@ -1,0 +1,223 @@
+// auth.leno — 访问口令 / 会话 / 登录锁定（v0.2）
+//
+// 存储：<data_dir>/auth.json
+//   {user, hash, "default": true|false, sessions: [{token, exp}]}
+// 口令哈希：LenoCrypto PBKDF2-HMAC-SHA256（默认 600000 次迭代，仅登录时计算）
+// 会话：HttpOnly + SameSite=Lax Cookie（lm_sid），默认 30 天
+// 锁定：连续 5 次失败锁 5 分钟
+import dirs
+import files
+import strings
+import times
+import jsons
+import "HTTP" as http
+import "Crypto" as crypto
+import "UUID" as uuid
+import "./state.leno" as st
+
+export const string COOKIE_NAME = "lm_sid"
+export const string DEFAULT_USER = "admin"
+export const string DEFAULT_PASS = "123admin456"
+export const int MAX_FAIL = 5
+export const int LOCK_SECS = 300
+export const int SESSION_TTL = 2592000
+
+export struct AuthState {
+    Array[Dict] sessions = []
+    int fails = 0
+    int lockUntil = 0
+    bool loaded = false
+}
+
+export var gAuth = new AuthState()
+
+func store_path(): string {
+    return dirs.join(st.data_dir(), "auth.json")
+}
+
+export func ensure() {
+    if gAuth.loaded { return }
+    gAuth.loaded = true
+    string p = store_path()
+    if not files.exists(p) {
+        string h = ""
+        try { h = crypto.hash_password(DEFAULT_PASS) } catch e { h = "" }
+        try {
+            dirs.mkdir_p(st.data_dir())
+            jsons.write_file(p, {user: DEFAULT_USER, hash: h, "default": true, sessions: []})
+        } catch e {
+            print("[warn] 创建 auth.json 失败：" + _str(e) + "\n")
+        }
+        return
+    }
+    try {
+        var d = jsons.read_file(p)
+        if d is Dict => m {
+            var ss = m.get("sessions", [])
+            if ss is Array => a0 {
+                int now = times.now()
+                for a0 to s {
+                    if s is Dict => sd {
+                        int exp = _int(sd.get("exp", 0))
+                        if exp > now {
+                            gAuth.sessions.add({token: _str(sd.get("token", "")), exp: exp})
+                        }
+                    }
+                }
+            }
+        }
+    } catch e {
+        print("[warn] 读取 auth.json 失败：" + _str(e) + "\n")
+    }
+}
+
+func read_meta(): Dict {
+    string p = store_path()
+    if not files.exists(p) { return {user: DEFAULT_USER, hash: "", "default": true} }
+    try {
+        var d = jsons.read_file(p)
+        if d is Dict => m { return m }
+    } catch e {
+        print("[warn] 读取 auth.json 失败：" + _str(e) + "\n")
+    }
+    return {user: DEFAULT_USER, hash: "", "default": true}
+}
+
+func save_all(string user, string hash, bool isDefault) {
+    Array[Dict] ss = []
+    for gAuth.sessions to s {
+        ss.add({token: s.get("token", ""), exp: s.get("exp", 0)})
+    }
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(store_path(), {user: user, hash: hash, "default": isDefault, sessions: ss})
+    } catch e {
+        print("[warn] 写入 auth.json 失败：" + _str(e) + "\n")
+    }
+}
+
+func verify(string pw): bool {
+    Dict m = read_meta()
+    string h = _str(m.get("hash", ""))
+    if h == "" { return false }
+    try {
+        return crypto.verify_password(pw, h)
+    } catch e {
+        return false
+    }
+}
+
+// 登录：返回 {ok, error, token, user, default}
+export func login(string user, string pw): Dict {
+    ensure()
+    int now = times.now()
+    if gAuth.lockUntil > now {
+        int left = gAuth.lockUntil - now
+        return {ok: false, error: "尝试次数过多，请 " + _str(left) + " 秒后再试", locked: true}
+    }
+    Dict m = read_meta()
+    string realUser = _str(m.get("user", DEFAULT_USER))
+    bool ok = false
+    if user == realUser and verify(pw) { ok = true }
+    if not ok {
+        // 用户不存在也走一次哈希，避免时序枚举（账号名不是秘密，但保持行为一致）
+        if user != realUser { verify("dummy-password-for-timing") }
+        gAuth.fails = gAuth.fails + 1
+        if gAuth.fails >= MAX_FAIL {
+            gAuth.fails = 0
+            gAuth.lockUntil = now + LOCK_SECS
+            return {ok: false, error: "连续失败 " + _str(MAX_FAIL) + " 次，已锁定 " + _str(LOCK_SECS / 60) + " 分钟"}
+        }
+        return {ok: false, error: "账号或口令不正确（还可尝试 " + _str(MAX_FAIL - gAuth.fails) + " 次）"}
+    }
+    gAuth.fails = 0
+    gAuth.lockUntil = 0
+    string token = uuid.v4()
+    // 清理过期会话
+    Array[Dict] keep = []
+    for gAuth.sessions to s {
+        int exp = _int(s.get("exp", 0))
+        if exp > now { keep.add(s) }
+    }
+    keep.add({token: token, exp: now + SESSION_TTL})
+    gAuth.sessions = keep
+    save_all(realUser, _str(m.get("hash", "")), _boolish(m.get("default", false)))
+    return {ok: true, token: token, user: realUser, "default": _boolish(m.get("default", false))}
+}
+
+func _boolish(any v): bool {
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    string s = _str(v).to_lower()
+    return s == "true" or s == "1"
+}
+
+export func token_of(Dict req): string {
+    string t = http.cookie(req, COOKIE_NAME, "")
+    if t == "" {
+        string h = http.header(req, "authorization", "")
+        if h.starts_with("Bearer ") { t = h.slice(7, h.len() - 1).trim() }
+    }
+    return t
+}
+
+export func is_authed(Dict req): bool {
+    ensure()
+    string t = token_of(req)
+    if t == "" { return false }
+    int now = times.now()
+    for gAuth.sessions to s {
+        if _str(s.get("token", "")) == t and _int(s.get("exp", 0)) > now { return true }
+    }
+    return false
+}
+
+export func logout(Dict req) {
+    string t = token_of(req)
+    if t == "" { return }
+    Array[Dict] keep = []
+    for gAuth.sessions to s {
+        if _str(s.get("token", "")) != t { keep.add(s) }
+    }
+    gAuth.sessions = keep
+    Dict m = read_meta()
+    save_all(_str(m.get("user", DEFAULT_USER)), _str(m.get("hash", "")), _boolish(m.get("default", false)))
+}
+
+export func logout_all() {
+    gAuth.sessions = []
+    Dict m = read_meta()
+    save_all(_str(m.get("user", DEFAULT_USER)), _str(m.get("hash", "")), _boolish(m.get("default", false)))
+}
+
+// 改口令：校验旧口令；新口令至少 6 位且不同于默认；成功后清空全部会话（需重新登录）
+export func change_password(string oldPw, string newPw): Dict {
+    ensure()
+    if not verify(oldPw) { return {ok: false, error: "当前口令不正确"} }
+    string np = newPw.trim()
+    if np.len() < 6 { return {ok: false, error: "新口令至少 6 位"} }
+    if np == DEFAULT_PASS { return {ok: false, error: "新口令不能与默认口令相同"} }
+    string h = ""
+    try {
+        h = crypto.hash_password(np)
+    } catch e {
+        return {ok: false, error: "生成口令哈希失败"}
+    }
+    Dict m = read_meta()
+    gAuth.sessions = []
+    save_all(_str(m.get("user", DEFAULT_USER)), h, false)
+    return {ok: true}
+}
+
+export func status(Dict req): Dict {
+    ensure()
+    Dict m = read_meta()
+    bool authed = is_authed(req)
+    return {
+        ok: true,
+        authed: authed,
+        user: _str(m.get("user", DEFAULT_USER)),
+        defaultPassword: _boolish(m.get("default", true)),
+        version: st.APP_VERSION
+    }
+}

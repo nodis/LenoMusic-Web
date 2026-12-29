@@ -1,28 +1,7 @@
-// app.leno — LenoMusic-Web 服务入口（LenoHTTP 单线程 + 后台下载线程）
+// app.leno — LenoMusic-Web 服务入口（LenoHTTP 单线程 + 后台下载/补全线程）v0.2
 //
-// 接口（全部 JSON，除静态页面与 /api/file 音频下载）：
-//   GET  /api/health            健康检查
-//   GET  /api/config            版本 / 音源 / 设置
-//   GET  /api/search            关键词搜索（多音源）
-//   POST /api/download          加入下载队列（去重）
-//   GET  /api/tasks             任务列表与进度
-//   POST /api/tasks/cancel      取消当前下载
-//   POST /api/tasks/clear       清除已完成任务
-//   GET  /api/history           下载历史（filter=all|ok|fail|cancel）
-//   POST /api/history/clear     清空历史
-//   POST /api/history/delete    删除一条历史
-//   POST /api/history/retry     重下失败项（index 指定一条；不传则全部失败项）
-//   GET  /api/settings          读取设置
-//   POST /api/settings          保存设置
-//   GET  /api/files             列出下载目录文件
-//   POST /api/files/delete      删除下载目录内文件
-//   GET  /api/file              下载 / 播放文件（rel=）
-//   GET  /api/library           扫描音乐库（dir=）
-//   POST /api/library/health    音乐库体检
-//   POST /api/library/dedupe    重复项移到 .recycle
-//   POST /api/import/parse      解析清单文本（CSV / M3U / M3U8 / TXT）
-//   POST /api/import/link       解析公开歌单链接
-//   POST /api/import/match      批量匹配（打分）
+// 鉴权：除 /api/health、/api/auth/status、/api/login 与静态页面外，全部 /api/* 需要登录 Cookie
+// 入口：发现（搜索 / 导入歌单）、下载（队列 / 历史）、音乐库（曲目 / 体检补全 / 整理 / 回收站）、设置
 import "HTTP" as http
 import jsons
 import dirs
@@ -30,6 +9,9 @@ import files
 import strings
 import times
 import "./state.leno" as st
+import "./auth.leno" as auth
+import "./roots.leno" as roots
+import "./lib2.leno" as lib2
 import "../core/dl_history.leno" as hist
 import "../core/import_list.leno" as il
 import "../core/import_row.leno" as ir
@@ -37,6 +19,7 @@ import "../core/import_match.leno" as im
 import "../core/playlist_link.leno" as pl
 import "../core/songrow.leno" as srow
 import "../core/dl_engine.leno" as eng
+import "../core/library.leno" as lib
 
 // ==================== 小工具 ====================
 func req_json(Dict req): Dict {
@@ -77,7 +60,52 @@ func bad(string msg): Dict {
     return http.jsonStatus(400, {ok: false, error: msg})
 }
 
-// ==================== 接口 ====================
+func bool_of(any v, bool def): bool {
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    string s = _str(v).to_lower()
+    if s == "true" or s == "1" or s == "yes" { return true }
+    if s == "false" or s == "0" or s == "no" { return false }
+    return def
+}
+
+// ==================== 鉴权 ====================
+func h_auth_status(Dict req): Dict {
+    return http.json(auth.status(req))
+}
+
+func h_login(Dict req): Dict {
+    Dict body = req_json(req)
+    string user = _str(body.get("user", "")).trim()
+    string pass = _str(body.get("pass", ""))
+    if user == "" or pass == "" { return http.jsonStatus(400, {ok: false, error: "请输入账号和口令"}) }
+    Dict r = auth.login(user, pass)
+    if not bool_of(r.get("ok", false), false) {
+        return http.jsonStatus(401, r)
+    }
+    Dict res = http.json({ok: true, user: _str(r.get("user", user)), "default": bool_of(r.get("default", false), false)})
+    return http.setCookieOpts(res, auth.COOKIE_NAME, _str(r.get("token", "")), "/", auth.SESSION_TTL, false, true, "Lax")
+}
+
+func h_logout(Dict req): Dict {
+    auth.logout(req)
+    Dict res = http.json({ok: true})
+    return http.clearCookie(res, auth.COOKIE_NAME)
+}
+
+func h_password(Dict req): Dict {
+    Dict body = req_json(req)
+    Dict r = auth.change_password(_str(body.get("old", "")), _str(body.get("new", "")))
+    return http.json(r)
+}
+
+func h_logout_all(Dict req): Dict {
+    auth.logout_all()
+    Dict res = http.json({ok: true})
+    return http.clearCookie(res, auth.COOKIE_NAME)
+}
+
+// ==================== 基础接口 ====================
 func h_health(Dict req): Dict {
     return http.json({ok: true, name: "LenoMusic-Web", version: st.APP_VERSION})
 }
@@ -118,9 +146,7 @@ func h_download(Dict req): Dict {
     Dict body = req_json(req)
     Array[Dict] items = items_from(body)
     if items.len() == 0 { return bad("没有要下载的歌曲") }
-    bool force = false
-    var fv = body.get("force", false)
-    if fv is bool { force = fv as bool }
+    bool force = bool_of(body.get("force", false), false)
     Array[int] r = st.enqueue(items, force)
     return http.json({ok: true, added: r[0], skipped: r[1]})
 }
@@ -185,19 +211,7 @@ func h_settings_save(Dict req): Dict {
     return http.json({ok: ok, settings: st.settings_dict()})
 }
 
-func h_files(Dict req): Dict {
-    string dir = http.query(req, "dir", "")
-    return http.json({ok: true, root: st.out_dir(), dir: dir, files: st.list_files(dir)})
-}
-
-func h_files_delete(Dict req): Dict {
-    Dict body = req_json(req)
-    string rel = _str(body.get("rel", ""))
-    if rel == "" { return bad("缺少 rel") }
-    bool ok = st.delete_file(rel)
-    return http.json({ok: ok})
-}
-
+// ==================== 文件与播放 ====================
 func ctype_of(string name): string {
     string low = name.to_lower()
     if low.ends_with(".mp3") { return "audio/mpeg" }
@@ -208,38 +222,246 @@ func ctype_of(string name): string {
     if low.ends_with(".lrc") or low.ends_with(".txt") { return "text/plain; charset=utf-8" }
     if low.ends_with(".jpg") or low.ends_with(".jpeg") { return "image/jpeg" }
     if low.ends_with(".png") { return "image/png" }
+    if low.ends_with(".webp") { return "image/webp" }
     return "application/octet-stream"
 }
 
-func h_file(Dict req): Dict {
-    string rel = http.query(req, "rel", "")
-    string data = st.read_file(rel)
-    if data == "" { return http.notFound() }
-    return http.bytes(data, ctype_of(rel))
+func read_bytes_safe(string p): string {
+    try {
+        if not files.exists(p) { return "" }
+        var f = files.open(p, "rb")
+        if f == null { return "" }
+        string raw = f.read()
+        f.close()
+        return raw
+    } catch e {
+        return ""
+    }
 }
 
+func h_files(Dict req): Dict {
+    string root = http.query(req, "root", "")
+    if root == "" { root = st.out_dir() }
+    root = roots.clean_path(root)
+    if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
+    return http.json({ok: true, root: root, files: lib2.list_files_in(root)})
+}
+
+func h_files_delete(Dict req): Dict {
+    Dict body = req_json(req)
+    string path = _str(body.get("path", ""))
+    if path == "" { return bad("缺少 path") }
+    int ri = roots.owner_of(path)
+    if ri < 0 { return bad("不在已配置的根目录内") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能删除") }
+    string t = lib2.recycle_move(roots.path_at(ri), path)
+    if t == "" { return http.json({ok: false, error: "移动失败"}) }
+    return http.json({ok: true, movedTo: t})
+}
+
+func h_file(Dict req): Dict {
+    string path = http.query(req, "path", "")
+    string rel = http.query(req, "rel", "")
+    string target = ""
+    if path != "" {
+        target = roots.clean_path(path)
+        if roots.owner_of(target) < 0 { return http.notFound() }
+    } else {
+        string sr = st.safe_rel(rel)
+        if sr == "" { return http.notFound() }
+        target = dirs.join(st.out_dir(), sr)
+    }
+    string data = read_bytes_safe(target)
+    if data == "" { return http.notFound() }
+    return http.bytes(data, ctype_of(target))
+}
+
+// ==================== 根目录 / 目录选择器 ====================
+func h_roots(Dict req): Dict {
+    return http.json({ok: true, roots: roots.list_dict(), places: roots.places()})
+}
+
+func h_roots_add(Dict req): Dict {
+    Dict body = req_json(req)
+    Dict r = roots.add(_str(body.get("path", "")), _str(body.get("name", "")), bool_of(body.get("readonly", false), false))
+    return http.json(r)
+}
+
+func h_roots_update(Dict req): Dict {
+    Dict body = req_json(req)
+    Dict r = roots.update(_str(body.get("path", "")), bool_of(body.get("readonly", false), false),
+                          bool_of(body.get("recursive", true), true), _str(body.get("name", "")))
+    return http.json(r)
+}
+
+func h_roots_remove(Dict req): Dict {
+    Dict body = req_json(req)
+    Dict r = roots.remove(_str(body.get("path", "")))
+    return http.json(r)
+}
+
+func h_dirs(Dict req): Dict {
+    string path = http.query(req, "path", "")
+    return http.json(roots.browse(path))
+}
+
+// ==================== 音乐库 ====================
 func h_library(Dict req): Dict {
-    string dir = http.query(req, "dir", "")
-    Array[Array[string]] rows = st.lib_rows(dir)
+    string root = http.query(req, "root", "")
+    if root == "" {
+        // 兼容旧接口：dir 相对下载目录
+        string dir = http.query(req, "dir", "")
+        root = st.out_dir()
+        if dir != "" { root = dirs.join(root, dir) }
+    }
+    root = roots.clean_path(root)
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    bool rec = roots.recursive_at(ri)
+    Array[Array[string]] rows = lib2.scan(root, rec, true)
     Array[Dict] out = []
     for rows to r { out.add(st.lib_row_dict(r)) }
-    return http.json({ok: true, dir: dir, rows: out})
+    return http.json({ok: true, root: root, readonly: roots.readonly_at(ri), rows: out})
 }
 
 func h_library_health(Dict req): Dict {
     Dict body = req_json(req)
-    string dir = _str(body.get("dir", ""))
-    return http.json({ok: true, issues: st.lib_health(dir)})
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    Dict r = lib2.health(root, roots.recursive_at(ri))
+    return http.json({ok: true, root: root, issues: r.get("issues", []), summary: r.get("summary", {}), scanned: r.get("scanned", 0)})
 }
 
 func h_library_dedupe(Dict req): Dict {
     Dict body = req_json(req)
-    string dir = _str(body.get("dir", ""))
+    string root = roots.clean_path(_str(body.get("root", "")))
     Array[string] paths = str_list(body.get("paths", []))
     if paths.len() == 0 { return bad("没有选择要回收的文件") }
-    return http.json({ok: true, results: st.lib_dedupe(dir, paths)})
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能回收") }
+    Array[Array[string]] rows = lib2.scan(root, roots.recursive_at(ri), true)
+    Dict[string, bool] want = {}
+    for paths to rp { want[roots.clean_path(rp)] = true }
+    Array[Dict] out = []
+    for rows to r {
+        string p = lib.lib_path(r)
+        if not want.has(roots.clean_path(p)) { continue }
+        if not roots.is_within(p, root) {
+            out.add({file: p, ok: false, msg: "不在当前根目录内"})
+            continue
+        }
+        if lib.lib_keep(r) {
+            out.add({file: p, ok: false, msg: "这是重复组里的保留项，不回收"})
+            continue
+        }
+        string t = lib2.recycle_move(root, p)
+        if t == "" {
+            out.add({file: p, ok: false, msg: "移动失败"})
+        } else {
+            out.add({file: p, ok: true, msg: "已移到回收站", "to": t})
+        }
+    }
+    return http.json({ok: true, results: out})
 }
 
+func h_library_complete(Dict req): Dict {
+    Dict body = req_json(req)
+    Array[string] paths = str_list(body.get("paths", []))
+    if paths.len() == 0 { return bad("没有选择要补全的文件") }
+    if paths.len() > 200 { return bad("一次最多补全 200 个文件") }
+    string mode = _str(body.get("mode", ""))
+    if mode == "" { mode = st.complete_mode() }
+    // 校验每个文件所属根目录可写
+    Array[string] okPaths = []
+    for paths to p {
+        int ri = roots.owner_of(p)
+        if ri < 0 {
+            return bad("文件不在已配置的根目录内：" + p)
+        }
+        if roots.readonly_at(ri) {
+            return bad("根目录为只读，不能补全：" + roots.path_at(ri))
+        }
+        okPaths.add(p)
+    }
+    bool started = lib2.start_complete(okPaths, mode)
+    if not started {
+        return http.json({ok: false, error: "已有补全任务在进行中，请稍候"})
+    }
+    return http.json({ok: true, total: okPaths.len(), mode: mode})
+}
+
+func h_library_complete_status(Dict req): Dict {
+    Dict s = lib2.comp_state()
+    s["ok"] = true
+    return http.json(s)
+}
+
+// ==================== 回收站 ====================
+func h_recycle_list(Dict req): Dict {
+    string root = roots.clean_path(http.query(req, "root", ""))
+    if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
+    return http.json({ok: true, root: root, files: lib2.recycle_list(root)})
+}
+
+func h_recycle_restore(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能还原") }
+    Dict r = lib2.recycle_restore(root, _str(body.get("rel", "")))
+    return http.json(r)
+}
+
+func h_recycle_empty(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能清空回收站") }
+    Dict r = lib2.recycle_empty(root)
+    return http.json(r)
+}
+
+// ==================== 整理 ====================
+func h_organize_preview(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
+    Dict r = lib2.organize_preview(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
+                                   bool_of(body.get("onlyHistory", true), true))
+    return http.json(r)
+}
+
+func h_organize_apply(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
+    Dict r = lib2.organize_apply(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
+                                 bool_of(body.get("onlyHistory", true), true))
+    return http.json(r)
+}
+
+func h_organize_undo(Dict req): Dict {
+    return http.json(lib2.organize_undo())
+}
+
+// ==================== 模板预览 ====================
+func h_template_preview(Dict req): Dict {
+    Dict d = {}
+    var qv = req["query"]
+    if qv is Dict => qd {
+        for qd to k0 {
+            string k = _str(k0)
+            d[k] = http.query(req, k, "")
+        }
+    }
+    return http.json(lib2.template_preview(d))
+}
+
+// ==================== 导入 ====================
 func import_row_dict(Array[string] r): Dict {
     return {
         title: ir.ititle(r), artist: ir.iartist(r), album: ir.ialbum(r), duration: ir.iduration(r),
@@ -333,13 +555,31 @@ func h_template(Dict req): Dict {
 }
 
 // ==================== 启动 ====================
+func is_public_api(string path): bool {
+    return path == "/api/health" or path == "/api/auth/status" or path == "/api/login"
+}
+
 func build_app(): Dict {
+    auth.ensure()
+    roots.ensure()
     var app = http.newApp()
     http.before(app, func(Dict req): any {
         st.poll()
+        lib2.poll_complete()
+        string path = _str(req["path"])
+        if path.starts_with("/api/") and not is_public_api(path) {
+            if not auth.is_authed(req) {
+                return http.jsonStatus(401, {ok: false, error: "未登录或登录已过期", needLogin: true})
+            }
+        }
         return null
     })
     http.get(app, "/api/health", h_health)
+    http.get(app, "/api/auth/status", h_auth_status)
+    http.post(app, "/api/login", h_login)
+    http.post(app, "/api/auth/logout", h_logout)
+    http.post(app, "/api/auth/password", h_password)
+    http.post(app, "/api/auth/logout-all", h_logout_all)
     http.get(app, "/api/config", h_config)
     http.get(app, "/api/search", h_search)
     http.post(app, "/api/download", h_download)
@@ -352,12 +592,26 @@ func build_app(): Dict {
     http.post(app, "/api/history/retry", h_history_retry)
     http.get(app, "/api/settings", h_settings_get)
     http.post(app, "/api/settings", h_settings_save)
+    http.get(app, "/api/roots", h_roots)
+    http.post(app, "/api/roots/add", h_roots_add)
+    http.post(app, "/api/roots/update", h_roots_update)
+    http.post(app, "/api/roots/remove", h_roots_remove)
+    http.get(app, "/api/dirs", h_dirs)
     http.get(app, "/api/files", h_files)
     http.post(app, "/api/files/delete", h_files_delete)
     http.get(app, "/api/file", h_file)
     http.get(app, "/api/library", h_library)
     http.post(app, "/api/library/health", h_library_health)
+    http.post(app, "/api/library/complete", h_library_complete)
+    http.get(app, "/api/library/complete/status", h_library_complete_status)
     http.post(app, "/api/library/dedupe", h_library_dedupe)
+    http.get(app, "/api/recycle", h_recycle_list)
+    http.post(app, "/api/recycle/restore", h_recycle_restore)
+    http.post(app, "/api/recycle/empty", h_recycle_empty)
+    http.post(app, "/api/organize/preview", h_organize_preview)
+    http.post(app, "/api/organize/apply", h_organize_apply)
+    http.post(app, "/api/organize/undo", h_organize_undo)
+    http.get(app, "/api/template/preview", h_template_preview)
     http.post(app, "/api/import/parse", h_import_parse)
     http.post(app, "/api/import/link", h_import_link)
     http.post(app, "/api/import/match", h_import_match)

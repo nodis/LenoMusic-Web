@@ -1,4 +1,4 @@
-# 飞牛 fnOS 部署说明
+# 飞牛 fnOS 部署说明（v0.2.0）
 
 ## 方式一：Docker Compose（当前推荐）
 
@@ -22,31 +22,92 @@
        volumes:
          - ./data:/data
          - ./downloads:/downloads
+         - /vol1/1000/Music:/music:ro   # 可选：把自己的音乐目录只读挂进来
        environment:
          - TZ=Asia/Shanghai
    ```
 
 3. 启动：`docker compose up -d`。
-4. 浏览器打开 `http://<NAS-IP>:8080`。
+4. 浏览器打开 `http://<NAS-IP>:8080`，默认账号 `admin`，默认口令 `123admin456`。
 
 数据说明：
 
-- `/data`：配置（`LenoMusicDl/settings.json`）、下载历史（`LenoMusicDl/history.json`）、导入记录（`LenoMusicDl/imports.json`）。
-- `/downloads`：下载的音乐文件，按设置的目录模板存放；音乐库的 `.recycle/` 回收目录也在这里。
+- `/data`：口令与会话（auth.json）、设置、下载历史、音乐库根目录配置（roots.json）、整理日志。
+- `/downloads`：下载的音乐文件（默认根目录）；`.recycle/` 回收站在根目录内。
+- 要扫描更多目录：先挂载进容器，再到应用「设置 → 音乐库与补全 → 添加目录」选择；只读挂载可勾「只读」。
 
-## 方式二：飞牛 fpk（后续版本）
+## 方式二：飞牛 fpk（x86）
 
-fpk 安装包（manifest、生命周期脚本、桌面图标）计划在后续版本提供，将复用同一份 Linux x64 二进制与 `public/` 前端。
-打包前请先确认飞牛 fnOS 的 fpk 规范版本与 `fnpack` 工具；卸载时由用户选择是否保留 `/data` 与下载目录。
+### 测试包（未签名）
+
+`fnos/` 是完整的 fpk 项目目录。在仓库根目录执行：
+
+```bash
+fnpack build --directory fnos --nosign
+# 产出 lenomusic-web.fpk（仅本地测试，不能提交上架）
+```
+
+在 NAS 上：
+
+- 应用中心 → 手动安装 → 选择 `lenomusic-web.fpk`；或
+- SSH：`appcenter-cli install-fpk lenomusic-web.fpk`
+
+### 正式签名包（提交上架必须）
+
+1. 在安全目录生成私钥与 CSR（只上传 CSR）：
+
+   ```bash
+   openssl req -new -newkey rsa:2048 -nodes -keyout developer.key -out developer.csr \
+     -subj "/CN=fnOS Development/O=fnOS/OU=P1"
+   ```
+
+2. 开发者中心 →「开发者证书管理」上传 `developer.csr`，下载签发后的 `developer.crt`。
+3. 导入并检查：
+
+   ```bash
+   fnpack cert import -key ./developer.key -crt ./developer.crt
+   fnpack cert status
+   ```
+
+4. 在仓库根目录签名打包：
+
+   ```bash
+   fnpack build --directory fnos
+   ```
+
+### fpk 结构
+
+```
+fnos/
+├── manifest                 应用标识 lenomusic-web / 版本 / 平台 x86 / 端口 18333
+├── ICON.PNG, ICON_256.PNG   应用图标（64 / 256）
+├── config/privilege         run-as: package（普通应用用户，非 root）
+├── config/resource          {}（用户目录由用户在应用设置里授权）
+├── app/ui/config            桌面入口：iframe + 端口服务（18333）+ 手机容器样式
+├── app/ui/images/icon_*.png
+├── app/server/lenomusic-web Linux x64 单文件二进制
+├── app/server/public/       前端单页
+├── cmd/main                 start / stop / status 生命周期脚本
+├── cmd/*_init|*_callback    其余生命周期钩子
+└── wizard/uninstall         卸载时选择保留数据（默认）/ 删除数据
+```
+
+说明：
+
+- 数据目录：`${TRIM_PKGVAR}/data`（配置、口令、历史、下载目录 `${TRIM_PKGVAR}/data/downloads`）。
+- 访问入口：端口服务 `http://<NAS-IP>:18333`（内置访问口令）。统一网关（Unix Socket `app.sock`）需要 LenoHTTP 支持 Unix Socket，计划在后续版本评估，不影响当前端口服务上架。
+- 用户在应用设置中授权目录后，可在应用内「设置 → 音乐库与补全 → 添加目录」添加为音乐库根目录。
+- 升级或修改内容后必须重新 `fnpack build` 签名打包，并重新安装测试。
 
 ## 升级
 
-- Compose 方式：`docker compose pull && docker compose up -d`。
-- 数据（`/data`、`/downloads`）与镜像分离，升级不会清空下载文件与历史。
+- Compose：`docker compose pull && docker compose up -d`。
+- fpk：在开发者中心提交新版本，或在 NAS 应用中心更新。
 
 ## 排障
 
-- 打不开页面：检查端口是否被占用、飞牛防火墙是否放行 8080。
+- 打不开页面：检查端口是否被占用（默认 8080 / fpk 18333）、飞牛防火墙是否放行。
+- 登录被锁定：连续输错 5 次锁定 5 分钟；忘记口令可删除 `data/auth.json` 后重启恢复默认 `admin / 123admin456`。
 - 搜索无结果：部分平台接口可能临时限流，稍后重试或减少音源。
-- 权限问题：确保挂载目录对容器内运行用户可写（默认 root 运行）。
-- 日志：`docker logs -f lenomusic-web`。
+- 权限问题：确保挂载目录对运行用户可写（Docker 默认 root；fpk 为应用用户）。
+- 日志：Docker `docker logs -f lenomusic-web`；fpk `${TRIM_PKGVAR}/lenomusic-web.log`。

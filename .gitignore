@@ -9,3 +9,7 @@ downloads/
 .DS_Store
 
 .lenocache/
+
+# fpk 构建产物（由 scripts/build-fpk.sh 生成）
+fnos/app/server/lenomusic-web
+fnos/app/server/public/

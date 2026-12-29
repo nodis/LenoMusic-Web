@@ -21,7 +21,7 @@ import "../core/import_list.leno" as il
 import "../core/match_score.leno" as ms
 import "../core/name_template.leno" as ntpl
 
-export const string APP_VERSION = "0.1.0"
+export const string APP_VERSION = "0.2.0"
 
 // 任务行下标
 export const int T_ID = 0
@@ -92,7 +92,8 @@ export func settings_dict(): Dict {
         nameTpl: s.nameTpl,
         conflict: s.conflict,
         importSrcs: s.importSrcs,
-        importLimit: s.importLimit
+        importLimit: s.importLimit,
+        completeMode: complete_mode()
     }
 }
 
@@ -130,6 +131,7 @@ export func save_settings(Dict d): bool {
         s.sources = list
         s.sourcesSet = true
     }
+    if d.has("completeMode") { set_complete_mode(_str(d.get("completeMode", "sidecar"))) }
     if d.has("importSrcs") {
         var arr2 = d.get("importSrcs", [])
         Array[string] list2 = []
@@ -146,6 +148,38 @@ func _bool(any v): bool {
     if v is int { return (v as int) != 0 }
     string s = _str(v).to_lower()
     return s == "true" or s == "1" or s == "yes"
+}
+
+
+// ==================== Web 专用设置（补全方式） ====================
+export func web_settings_path(): string {
+    return dirs.join(data_dir(), "web.json")
+}
+
+export func complete_mode(): string {
+    string p = web_settings_path()
+    if not files.exists(p) { return "sidecar" }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            string m = _str(d.get("completeMode", "sidecar"))
+            if m == "sidecar" or m == "sidecar+embed" or m == "embed" { return m }
+        }
+    } catch e {
+        return "sidecar"
+    }
+    return "sidecar"
+}
+
+export func set_complete_mode(string m): bool {
+    if m != "sidecar" and m != "sidecar+embed" and m != "embed" { return false }
+    try {
+        dirs.mkdir_p(data_dir())
+        jsons.write_file(web_settings_path(), {version: 1, completeMode: m})
+        return true
+    } catch e {
+        return false
+    }
 }
 
 // ==================== 搜索 ====================
