@@ -376,3 +376,16 @@ services:
 - **试听**：复用 `eng.directurl` 直链，HTTP Range 只取前 1.5MB（约 30 秒）缓存到 `data/preview-cache/`，按文件头识别真实格式。
 - **应用名称**：飞牛 `display_name` 改为「LenoMusic无损音乐下载器」（应用中心搜索只检索名称）；桌面图标（`app/ui/config` title）仍为 `LenoMusic`。
 - 修复：体检 `fixable` 字段类型；补全队列 pending 裁剪错位；强制匹配清空旧结果未落盘；试听整曲下载阻塞。
+
+## v0.2.3 修复记录（2026-12-30）
+
+- 现象：v0.2.2 在飞牛点「音乐库 → 扫描」时应用闪退。
+- 根因：扫描为同步请求，590 个文件实测 67 秒（每首 readTag + 解码器 ≈ 0.12s），超过飞牛统一网关等待阈值即被判定超时/异常退出；体检、歌曲信息补全、整理预览也有同类长时间同步请求。
+- 修复：
+  - 扫描改为后台分片任务（`/api/library/scan/start` + `/api/library/scan/status`，每轮约 1.5s 预算），前端显示「扫描中 done/total」，可离开页面。
+  - 体检改为后台分片任务（`/api/library/health` + `/api/library/health/status`），页面显示进度。
+  - 新增扫描缓存 `data/scan-cache.json`（按 路径+mtime+size 命中），二次扫描秒开；`local_index` / `organize_preview` / `dedupe` 改用缓存扫描。
+  - 曲目与体检列表分页渲染（每页 150 条 + 「显示更多」）。
+  - 歌曲信息补全（`/api/meta/preview` + `/status`）改为后台分片检索并显示进度。
+  - 修复写缓存时行数组被 `mark_keeps` 就地改写的问题（缓存存副本）；体检重复统计恢复正确。
+  - 启动时主线程预热音频库（`lib2.warmup_audio`）。

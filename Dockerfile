@@ -1,4 +1,4 @@
-# LenoMusic-Web v0.2.2 — 音乐下载与本地音乐库管理 Web 服务（Docker 镜像）
+# LenoMusic-Web v0.2.3 — 音乐下载与本地音乐库管理 Web 服务（Docker 镜像）
 # 基础：debian bookworm-slim（仅 amd64；二进制为 Linux x64 单文件）
 FROM debian:bookworm-slim
 
@@ -22,7 +22,7 @@ ENV PORT=8080 \
 
 VOLUME ["/data", "/downloads"]
 EXPOSE 8080
-LABEL org.opencontainers.image.title="LenoMusic-Web" org.opencontainers.image.version="0.2.2" org.opencontainers.image.source="https://github.com/nodis/LenoMusic-Web"
+LABEL org.opencontainers.image.title="LenoMusic-Web" org.opencontainers.image.version="0.2.3" org.opencontainers.image.source="https://github.com/nodis/LenoMusic-Web"
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1

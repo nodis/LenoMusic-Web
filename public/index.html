@@ -792,9 +792,16 @@ function onTabShow(){
   if(curTab==='library'){ ensureRoots(); }
   if(curTab==='settings') loadSettings();
 }
-function onLibSub(sub){
-  if(sub==='tracks' && !S.libRows.length){ $('libInfo').textContent='点击「扫描」开始读取曲目'; }
-  if(sub==='health'){ if(!S.healthSongs.length) runHealth(); else checkCompOnEnter(); }
+async function onLibSub(sub){
+  if(sub==='tracks'){
+    if(!S.libRows.length){ $('libInfo').textContent='点击「扫描」开始读取曲目'; }
+    else { $('libInfo').textContent='共 '+S.libRows.length+' 个音频文件 · '+(curRoot()&&curRoot().readonly?'只读':'可写'); }
+    checkScanOnEnter();
+  }
+  if(sub==='health'){
+    const busy=await checkHealthOnEnter();
+    if(!busy){ if(!S.healthSongs.length) runHealth(); else checkCompOnEnter(); }
+  }
   if(sub==='recycle') loadRecycle();
   if(sub==='organize') refreshTplPreview();
   if(sub==='upgrade'){ if(!upgRows.length) $('upgInfo').textContent='优先检查曲目页勾选的歌；没勾选则检查当前筛选里低音质（< 无损）的曲目。点「检查音质升级」开始'; }
@@ -1226,16 +1233,45 @@ S.healthSel = S.healthSel || new Set();
 S.healthCat = S.healthCat || 'all';
 S.healthByRoot = S.healthByRoot || {};
 
+let scanTimer=null;
 async function libScan(){
   const root=$('libRoot').value; if(!root){ toast('请先添加音乐库根目录'); return; }
   S.libRoot=root; updateRootTip();
-  $('libInfo').textContent='扫描中…'; $('btnLibScan').disabled=true;
-  const d=await api('/api/library?root='+encodeURIComponent(root));
+  $('btnLibScan').disabled=true;
+  $('libInfo').textContent='正在启动扫描…';
+  const d=await post('/api/library/scan/start',{root});
+  if(!d.ok){ $('btnLibScan').disabled=false; $('libInfo').textContent=d.error||'扫描失败'; toast(d.error||'扫描失败'); return; }
+  S.libRows=[]; S.libSel.clear(); S.libShow=150; S.libFiltered=[];
+  $('libInfo').textContent='扫描中 0 / '+d.total+'…';
+  if(scanTimer) clearInterval(scanTimer);
+  scanTimer=setInterval(pollScan,400);
+  pollScan();
+}
+async function pollScan(){
+  const s=await api('/api/library/scan/status');
+  if(!s.ok) return;
+  if(s.active){ $('libInfo').textContent='扫描中 '+s.done+' / '+s.total+'…（扫描在后台继续，可离开本页）'; return; }
+  if(scanTimer){ clearInterval(scanTimer); scanTimer=null; }
   $('btnLibScan').disabled=false;
-  if(!d.ok){ $('libInfo').textContent=d.error||'扫描失败'; return; }
-  S.libRows=d.rows||[];
-  $('libInfo').textContent='共 '+S.libRows.length+' 个音频文件 · '+(d.readonly?'只读':'可写');
-  renderLib();
+  if(s.finished){
+    if(s.root && s.root!==($('libRoot').value||'')) return; // 结果属于别的根目录，忽略
+    S.libRows=s.rows||[];
+    $('libInfo').textContent='共 '+S.libRows.length+' 个音频文件 · '+(s.readonly?'只读':'可写');
+    renderLib();
+  } else if(s.error){ $('libInfo').textContent=s.error; }
+}
+async function checkScanOnEnter(){
+  const s=await api('/api/library/scan/status');
+  if(!s.ok) return;
+  if(s.active){
+    $('btnLibScan').disabled=true;
+    $('libInfo').textContent='扫描中 '+s.done+' / '+s.total+'…（扫描在后台继续，可离开本页）';
+    if(!scanTimer) scanTimer=setInterval(pollScan,400);
+  } else if(s.finished && s.root===($('libRoot').value||'') && !S.libRows.length){
+    S.libRows=s.rows||[];
+    $('libInfo').textContent='共 '+S.libRows.length+' 个音频文件 · '+(s.readonly?'只读':'可写');
+    renderLib();
+  }
 }
 function libQualityClass(rank){ return rank>=5?'hires':(rank===4?'lossless':(rank===3?'k320':(rank<=2?'low':'unknown'))); }
 function libVisibleRows(){
@@ -1283,7 +1319,10 @@ function renderLib(){
   const hmap={}; (S.healthByRoot[S.libRoot]||[]).forEach(s=>{ hmap[s.path]=s; });
   const tb=$('libBody');
   if(!rows.length){ tb.innerHTML='<tr><td colspan="8" class="empty">没有符合条件的音频文件</td></tr>'; updateLibBatch(); return; }
-  tb.innerHTML=rows.map(r=>{
+  if(!S.libShow || S.libShow<50) S.libShow=150;
+  const shown=rows.slice(0,S.libShow);
+  const more=rows.length-shown.length;
+  tb.innerHTML=shown.map(r=>{
     const i=S.libRows.indexOf(r);
     const dup=r.key&&keyCnt[r.key]>1;
     const h=hmap[r.path];
@@ -1294,7 +1333,8 @@ function renderLib(){
       <td class="title-cell hide-m" title="${esc(r.name)}">${esc(r.name)}</td><td><span class="badge ${libQualityClass(r.rank)}">${esc(r.quality)}</span></td>
       <td class="hide-m">${esc(r.sizetext)}</td><td class="hide-m">${r.duration||'—'}</td><td>${st}</td>
       <td class="no-wrap"><button class="btn sm" data-play="${i}">播放</button> <button class="btn sm" data-meta1="${i}">补信息</button> <button class="btn sm danger" data-fdel="${i}">回收</button></td></tr>`;
-  }).join('');
+  }).join('') + (more>0 ? `<tr><td colspan="8" class="empty"><button class="btn sm" id="btnLibMore">显示更多（还有 ${more} 首，当前显示 ${shown.length} / ${rows.length}）</button></td></tr>` : '');
+  if(more>0){ const mb=$('btnLibMore'); mb.onclick=()=>{ S.libShow += 200; renderLib(); }; }
   tb.querySelectorAll('input[data-lib]').forEach(c=>c.onchange=()=>{ const r=S.libRows[+c.dataset.lib]; if(c.checked) S.libSel.add(r.path); else S.libSel.delete(r.path); updateLibBatch(); const all=$('libCheckAll'); all.checked = S.libFiltered.length>0 && S.libFiltered.every(x=>S.libSel.has(x.path)); });
   tb.querySelectorAll('button[data-play]').forEach(b=>b.onclick=()=>playRow(S.libRows[+b.dataset.play]));
   tb.querySelectorAll('button[data-meta1]').forEach(b=>b.onclick=()=>metaOpen([S.libRows[+b.dataset.meta1].path]));
@@ -1343,19 +1383,53 @@ function songHasMissing(song){
 function songMissingCats(song){
   return (song.issues||[]).filter(x=>(x.cat==='lyric'||x.cat==='cover') && (x.fixable===true) && (String(x.issue).indexOf('仅内嵌')<0));
 }
+let healthTimer=null;
 async function runHealth(){
   const root=$('libRoot').value; if(!root){ toast('请先添加音乐库根目录'); return; }
-  $('healthInfo').textContent='体检中，正在读取音频标签…'; $('btnHealthRun').disabled=true;
+  $('btnHealthRun').disabled=true;
+  $('healthInfo').textContent='正在启动体检…';
   const d=await post('/api/library/health',{root});
-  $('btnHealthRun').disabled=false;
-  if(!d.ok){ $('healthInfo').textContent=d.error||'体检失败'; return; }
-  S.healthSongs=d.songs||[]; S.healthSel=new Set(); S.healthByRoot[root]=S.healthSongs;
-  const sum=d.summary||{}; const by=sum.byCat||{};
-  $('hsAll').textContent=sum.songsWithIssue||S.healthSongs.length;
+  if(!d.ok){ $('btnHealthRun').disabled=false; $('healthInfo').textContent=d.error||'体检失败'; toast(d.error||'体检失败'); return; }
+  S.healthRoot=root; S.healthShow=150;
+  $('healthInfo').textContent='体检中 0 / '+d.total+'…';
+  if(healthTimer) clearInterval(healthTimer);
+  healthTimer=setInterval(pollHealth,500);
+  pollHealth();
+}
+function applyHealthResult(root, songs, sum, scanned){
+  S.healthSongs=songs||[]; S.healthSel=new Set(); S.healthByRoot[root]=S.healthSongs;
+  const by=(sum&&sum.byCat)||{};
+  $('hsAll').textContent=(sum&&sum.songsWithIssue)||S.healthSongs.length;
   $('hsAudio').textContent=by.audio||0; $('hsLyric').textContent=by.lyric||0;
   $('hsCover').textContent=by.cover||0; $('hsTag').textContent=(by.tag||0)+(by.dup||0);
-  $('healthInfo').textContent='扫描 '+(sum.songs||d.scanned||0)+' 个文件，'+(sum.songsWithIssue||S.healthSongs.length)+' 首有问题（共 '+(sum.issues||0)+' 个问题项）';
+  $('healthInfo').textContent='扫描 '+((sum&&sum.songs)||scanned||0)+' 个文件，'+((sum&&sum.songsWithIssue)||S.healthSongs.length)+' 首有问题（共 '+((sum&&sum.issues)||0)+' 个问题项）';
   renderHealth();
+}
+async function pollHealth(){
+  const s=await api('/api/library/health/status');
+  if(!s.ok) return;
+  if(s.active){ $('healthInfo').textContent='体检中 '+s.done+' / '+s.total+'…（体检在后台继续，可离开本页）'; return; }
+  if(healthTimer){ clearInterval(healthTimer); healthTimer=null; }
+  $('btnHealthRun').disabled=false;
+  if(s.finished){
+    const root=s.root||S.healthRoot||($('libRoot').value||'');
+    applyHealthResult(root, s.songs||[], s.summary||{}, s.scanned||0);
+  } else if(s.error){ $('healthInfo').textContent=s.error; }
+}
+async function checkHealthOnEnter(){
+  const s=await api('/api/library/health/status');
+  if(!s.ok) return;
+  if(s.active){
+    $('btnHealthRun').disabled=true;
+    $('healthInfo').textContent='体检中 '+s.done+' / '+s.total+'…（体检在后台继续，可离开本页）';
+    if(!healthTimer) healthTimer=setInterval(pollHealth,500);
+    return true;
+  }
+  if(s.finished && s.root===($('libRoot').value||'') && !S.healthSongs.length){
+    applyHealthResult(s.root, s.songs||[], s.summary||{}, s.scanned||0);
+    return true;
+  }
+  return false;
 }
 function healthFiltered(){
   const kw=($('healthKw').value||'').trim().toLowerCase();
@@ -1372,7 +1446,10 @@ function renderHealth(){
   S.healthFiltered=rows;
   const tb=$('healthBody');
   if(!rows.length){ tb.innerHTML='<tr><td colspan="5" class="empty">没有符合条件的问题歌曲</td></tr>'; return; }
-  tb.innerHTML=rows.map(song=>{
+  if(!S.healthShow || S.healthShow<50) S.healthShow=150;
+  const shown=rows.slice(0,S.healthShow);
+  const more=rows.length-shown.length;
+  tb.innerHTML=shown.map(song=>{
     const cls=song.level==='建议'?'warn':'gray';
     const issues=song.issues||[];
     const tags=issues.map(x=>`<span class="badge ${x.level==='建议'?'warn':'gray'}" title="${esc(x.detail||x.issue)}">${CATNAME[x.cat]||x.cat}·${esc(x.issue)}</span>`).join(' ');
@@ -1386,7 +1463,8 @@ function renderHealth(){
       <td class="hide-m"><span class="badge ${cls}">${esc(song.level)}</span></td>
       <td class="no-wrap">${hasComplete?`<button class="btn sm" data-hcomp="${esc(song.path)}">补全</button> `:''}${hasTag?`<button class="btn sm" data-hmeta="${esc(song.path)}">补信息</button> `:''}<button class="btn sm" data-hplay="${esc(song.path)}">试听</button></td>
       <td class="hide-m muted" style="max-width:260px;word-break:break-all">${esc(song.path)}</td></tr>`;
-  }).join('');
+  }).join('') + (more>0 ? `<tr><td colspan="5" class="empty"><button class="btn sm" id="btnHealthMore">显示更多（还有 ${more} 首，当前显示 ${shown.length} / ${rows.length}）</button></td></tr>` : '');
+  if(more>0){ const mb=$('btnHealthMore'); mb.onclick=()=>{ S.healthShow += 200; renderHealth(); }; }
   tb.querySelectorAll('input[data-hl]').forEach(c=>c.onchange=()=>{ if(c.checked) S.healthSel.add(c.dataset.hl); else S.healthSel.delete(c.dataset.hl); });
   tb.querySelectorAll('button[data-hcomp]').forEach(b=>b.onclick=()=>runComplete([b.dataset.hcomp]));
   tb.querySelectorAll('button[data-hmeta]').forEach(b=>b.onclick=()=>metaOpen([b.dataset.hmeta]));
@@ -1459,6 +1537,7 @@ async function checkCompOnEnter(){
 
 // ===== 歌曲信息补全（元数据） =====
 let metaRows=[];
+let metaTimer=null;
 async function metaOpen(paths){
   if(!paths.length){ toast('没有选择曲目'); return; }
   if(paths.length>30){ toast('一次最多补全 30 首歌曲信息，请分批'); return; }
@@ -1466,8 +1545,20 @@ async function metaOpen(paths){
   $('metaBody').innerHTML='<div class="empty">正在各平台检索歌曲信息…</div>';
   const d=await post('/api/meta/preview',{paths});
   if(!d.ok){ $('metaBody').innerHTML='<div class="empty">'+esc(d.error||'检索失败')+'</div>'; return; }
-  metaRows=d.rows||[];
-  renderMeta();
+  if(metaTimer) clearInterval(metaTimer);
+  metaTimer=setInterval(pollMeta, 800);
+  pollMeta();
+}
+async function pollMeta(){
+  const s=await api('/api/meta/preview/status');
+  if(!s.ok) return;
+  if(s.active){
+    $('metaBody').innerHTML='<div class="empty">正在各平台检索歌曲信息 '+s.done+' / '+s.total+'…（每首需要几秒，请稍候）</div>';
+    return;
+  }
+  if(metaTimer){ clearInterval(metaTimer); metaTimer=null; }
+  if(s.finished){ metaRows=s.rows||[]; renderMeta(); }
+  else if(s.error){ $('metaBody').innerHTML='<div class="empty">'+esc(s.error)+'</div>'; }
 }
 function renderMeta(){
   if(!metaRows.length){ $('metaBody').innerHTML='<div class="empty">没有可补全的歌曲</div>'; return; }
@@ -1740,9 +1831,9 @@ $('impFile').onchange=e=>{ const f=e.target.files[0]; if(!f) return; window._imp
 $('btnLibScan').onclick=libScan;
 $('btnLibHealthGo').onclick=()=>{ document.querySelector('.tabs[data-tabs="library"] button[data-sub="health"]').click(); };
 $('btnLibDedupe').onclick=libDedupe;
-$('libKw').oninput=renderLib;
-$('libQuality').onchange=renderLib;
-$('libStatus').onchange=renderLib;
+$('libKw').oninput=()=>{ S.libShow=150; renderLib(); };
+$('libQuality').onchange=()=>{ S.libShow=150; renderLib(); };
+$('libStatus').onchange=()=>{ S.libShow=150; renderLib(); };
 $('libCheckAll').onchange=()=>libSelectAll($('libCheckAll').checked);
 $('btnLibCheckAll').onclick=()=>libSelectAll(true);
 $('btnLibUncheckAll').onclick=()=>libSelectAll(false);
@@ -1753,8 +1844,8 @@ $('btnLibRefresh').onclick=()=>{ ensureRoots(); libScan(); };
 $('libRoot').onchange=()=>{ S.libRoot=$('libRoot').value; updateRootTip(); S.libRows=[]; S.libSel.clear(); S.healthSongs=[]; S.healthSel.clear(); upgRows=[]; $('libBody').innerHTML='<tr><td colspan="8" class="empty">点击「扫描」开始读取曲目</td></tr>'; $('libInfo').textContent='已切换根目录，点击「扫描」开始'; if(!$('lib-recycle').classList.contains('hidden')) loadRecycle(); };
 $('btnRootsManage').onclick=()=>{ document.querySelector('#nav button[data-tab="settings"]').click(); document.querySelector('.tabs[data-tabs="settings"] button[data-sub="library"]').click(); };
 $('btnHealthRun').onclick=runHealth;
-$('healthKw').oninput=renderHealth;
-$('healthFixOnly').onchange=renderHealth;
+$('healthKw').oninput=()=>{ S.healthShow=150; renderHealth(); };
+$('healthFixOnly').onchange=()=>{ S.healthShow=150; renderHealth(); };
 $('btnHealthCheckAll').onclick=()=>{ const rows=S.healthFiltered||healthFiltered(); rows.forEach(x=>S.healthSel.add(x.path)); renderHealth(); };
 $('btnHealthUncheckAll').onclick=()=>{ S.healthSel.clear(); renderHealth(); };
 $('btnCompSelected').onclick=()=>{ const sel=Array.from(S.healthSel).map(p=>S.healthSongs.find(x=>x.path===p)).filter(Boolean); const ps=sel.filter(s=>songHasMissing(s)).map(s=>s.path); if(!ps.length){ toast('所选歌曲里没有缺失歌词/封面的'); return; } runComplete(ps); };

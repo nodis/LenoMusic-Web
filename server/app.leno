@@ -332,8 +332,29 @@ func h_library_health(Dict req): Dict {
     string root = roots.clean_path(_str(body.get("root", "")))
     int ri = roots.owner_of(root)
     if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
-    Dict r = lib2.health(root, roots.recursive_at(ri))
-    return http.json({ok: true, root: root, songs: r.get("songs", []), summary: r.get("summary", {}), scanned: r.get("scanned", 0), ignores: lib2.load_ignores()})
+    return http.json(lib2.health_start(root, roots.recursive_at(ri)))
+}
+
+func h_library_health_status(Dict req): Dict {
+    Dict s = lib2.health_status()
+    s["ignores"] = lib2.load_ignores()
+    return http.json(s)
+}
+
+func h_library_scan_start(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    return http.json(lib2.scan_start(root, roots.recursive_at(ri)))
+}
+
+func h_library_scan_status(Dict req): Dict {
+    return http.json(lib2.scan_status())
+}
+
+func h_library_scan_cancel(Dict req): Dict {
+    return http.json(lib2.scan_cancel())
 }
 
 func h_library_dedupe(Dict req): Dict {
@@ -344,7 +365,7 @@ func h_library_dedupe(Dict req): Dict {
     int ri = roots.owner_of(root)
     if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
     if roots.readonly_at(ri) { return bad("该根目录为只读，不能回收") }
-    Array[Array[string]] rows = lib2.scan(root, roots.recursive_at(ri), true)
+    Array[Array[string]] rows = lib2.scan_cached(root, roots.recursive_at(ri))
     Dict[string, bool] want = {}
     for paths to rp { want[roots.clean_path(rp)] = true }
     Array[Dict] out = []
@@ -429,7 +450,11 @@ func h_meta_preview(Dict req): Dict {
     Array[string] paths = str_list(body.get("paths", []))
     Array[string] srcs = str_list(body.get("srcs", []))
     int limit = _int(body.get("limit", 5))
-    return http.json(lib2.meta_preview(paths, srcs, limit))
+    return http.json(lib2.meta_preview_start(paths, srcs, limit))
+}
+
+func h_meta_preview_status(Dict req): Dict {
+    return http.json(lib2.meta_preview_status())
 }
 
 func h_meta_apply(Dict req): Dict {
@@ -735,6 +760,7 @@ func rpost(Dict app, string path, any fn) {
 func build_app(): Dict {
     auth.ensure()
     roots.ensure()
+    lib2.warmup_audio()
     lib2.comp_resume_pending()
     var app = http.newApp()
     http.before(app, func(Dict req): any {
@@ -787,7 +813,11 @@ func build_app(): Dict {
     rpost(app, "/api/files/delete", h_files_delete)
     rget(app, "/api/file", h_file)
     rget(app, "/api/library", h_library)
+    rpost(app, "/api/library/scan/start", h_library_scan_start)
+    rget(app, "/api/library/scan/status", h_library_scan_status)
+    rpost(app, "/api/library/scan/cancel", h_library_scan_cancel)
     rpost(app, "/api/library/health", h_library_health)
+    rget(app, "/api/library/health/status", h_library_health_status)
     rpost(app, "/api/library/complete", h_library_complete)
     rget(app, "/api/library/complete/status", h_library_complete_status)
     rpost(app, "/api/library/dedupe", h_library_dedupe)
@@ -808,6 +838,7 @@ func build_app(): Dict {
     rpost(app, "/api/ignores/remove", h_ignore_remove)
     rpost(app, "/api/ignores/clear", h_ignores_clear)
     rpost(app, "/api/meta/preview", h_meta_preview)
+    rget(app, "/api/meta/preview/status", h_meta_preview_status)
     rpost(app, "/api/meta/apply", h_meta_apply)
     rget(app, "/api/meta/list", h_meta_list)
     rget(app, "/api/local/index", h_local_index)

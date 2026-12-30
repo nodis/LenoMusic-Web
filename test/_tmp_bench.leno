@@ -1,0 +1,33 @@
+import dirs
+import times
+import "../core/library.leno" as lib
+import "Music" as audio
+
+main() {
+    Array[string] ps = lib.collect_audio("/home/lingxi/workspace/tmpbuild/biglib")
+    print("files: " + _str(ps.len()) + "\n")
+    int t0 = _int(times.ms())
+    int n = 0
+    while n < 50 {
+        var t = audio.readTag(ps[n])
+        n = n + 1
+    }
+    print("readTag x50 ms: " + _str(_int(times.ms()) - t0) + "\n")
+    t0 = _int(times.ms())
+    n = 0
+    while n < 50 {
+        var d = audio.createDecoder(ps[n])
+        if d.isOpen() { int dd = d.getDuration(); int sr = d.getSampleRate(); d.close() }
+        n = n + 1
+    }
+    print("decoder x50 ms: " + _str(_int(times.ms()) - t0) + "\n")
+    Array[Array[string]] rows = []
+    n = 0
+    while n < 200 {
+        rows.add(lib.scan_one(ps[n]))
+        n = n + 1
+    }
+    t0 = _int(times.ms())
+    lib.mark_keeps(rows)
+    print("mark_keeps 200 rows ms: " + _str(_int(times.ms()) - t0) + "\n")
+}

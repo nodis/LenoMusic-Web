@@ -21,6 +21,11 @@ import "../core/dl_engine.leno" as eng
 import "./state.leno" as st
 import "./roots.leno" as roots
 
+// 主线程先初始化音频库（FFI 句柄属于主线程堆，避免子线程先初始化后句柄失效）
+export func warmup_audio() {
+    try { int v = audio.getVersion(); int _v = v } catch e { print("[warn] 音频库初始化失败：" + _str(e) + "\n") }
+}
+
 // ==================== 路径 / 旁车 ====================
 func is_audio_name(string nm): bool {
     string low = nm.to_lower()
@@ -129,6 +134,222 @@ export func scan(string rootPath, bool recursive, bool withHistory): Array[Array
     return rows
 }
 
+// ==================== 扫描缓存（路径 + mtime + size 命中就复用上次读出的标签） ====================
+func scan_cache_file(): string {
+    return dirs.join(st.data_dir(), "scan-cache.json")
+}
+
+Dict[string, any] gScanCache = {}
+bool gScanCacheLoaded = false
+bool gScanCacheDirty = false
+
+func scan_cache_load(): Dict[string, any] {
+    if gScanCacheLoaded { return gScanCache }
+    gScanCacheLoaded = true
+    string f = scan_cache_file()
+    if not files.exists(f) { return gScanCache }
+    try {
+        var v = jsons.read_file(f)
+        if v is Dict => d {
+            var items = d.get("items", null)
+            if items is Dict => im {
+                for im to k0 {
+                    string k = _str(k0)
+                    var it = im[k]
+                    if it is Dict => itd {
+                        Dict[string, any] e = {}
+                        e["mtime"] = _int(itd.get("mtime", 0))
+                        e["size"] = _int(itd.get("size", 0))
+                        Array[string] row = []
+                        var rv = itd.get("row", null)
+                        if rv is Array => ra { for ra to x { row.add(_str(x)) } }
+                        if row.len() >= 12 {
+                            e["row"] = row
+                            gScanCache[k] = e
+                        }
+                    }
+                }
+            }
+        }
+    } catch e {
+        print("[warn] 读取扫描缓存失败\n")
+    }
+    return gScanCache
+}
+
+func scan_cache_save() {
+    if not gScanCacheDirty { return }
+    gScanCacheDirty = false
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(scan_cache_file(), {version: 1, items: gScanCache})
+    } catch e {
+        print("[warn] 写入扫描缓存失败\n")
+    }
+}
+
+func scan_cache_row(string p, int mtime, int sz): Array[string] {
+    Dict[string, any] c = scan_cache_load()
+    if c.has(p) {
+        var ev = c[p]
+        if ev is Dict => ed {
+            if _int(ed.get("mtime", -1)) == mtime and _int(ed.get("size", -1)) == sz {
+                var rv = ed.get("row", null)
+                if rv is Array => ra {
+                    Array[string] row = []
+                    for ra to x { row.add(_str(x)) }
+                    if row.len() >= 12 { return row }
+                }
+            }
+        }
+    }
+    return []
+}
+
+// 读一个文件的信息：缓存命中直接用，否则读标签并写入缓存
+func scan_probe(string p): Array[string] {
+    int mt = 0
+    int sz0 = 0
+    try {
+        var stt = dirs.stat(p)
+        if stt.exists { mt = _int(stt.mtime); sz0 = _int(stt.size) }
+    } catch e {
+        mt = 0
+    }
+    if mt > 0 {
+        Array[string] hit = scan_cache_row(p, mt, sz0)
+        if hit.len() >= 12 { return hit }
+    }
+    Array[string] one = []
+    try { one = lib.scan_one(p) } catch e2 { one = [] }
+    if one.len() >= 12 and mt > 0 {
+        Array[string] cp = []
+        for one to x0 { cp.add(x0) }
+        Dict[string, any] e3 = {}
+        e3["mtime"] = mt
+        e3["size"] = sz0
+        e3["row"] = cp
+        gScanCache[p] = e3
+        gScanCacheDirty = true
+    }
+    return one
+}
+
+// 只读缓存（不读标签）：用于搜索页本地命中提示，保证响应快
+export func scan_cache_only(string rootPath, bool recursive): Array[Array[string]] {
+    Array[string] paths = collect_paths(rootPath, recursive)
+    Array[Array[string]] rows = []
+    for paths to p {
+        int mt = 0
+        int sz0 = 0
+        try {
+            var stt = dirs.stat(p)
+            if stt.exists { mt = _int(stt.mtime); sz0 = _int(stt.size) }
+        } catch e {
+            mt = 0
+        }
+        if mt <= 0 { continue }
+        Array[string] hit = scan_cache_row(p, mt, sz0)
+        if hit.len() >= 12 { rows.add(hit) }
+    }
+    return rows
+}
+
+// 用缓存扫描（只对缓存没有/已变更的文件读标签），并把缓存落盘
+export func scan_cached(string rootPath, bool recursive): Array[Array[string]] {
+    Array[string] paths = collect_paths(rootPath, recursive)
+    Array[Array[string]] rows = []
+    for paths to p {
+        Array[string] one = scan_probe(p)
+        if one.len() > 0 { rows.add(one) }
+    }
+    try { lib.mark_keeps(rows) } catch e { print("[warn] 重复分组标记失败：" + _str(e) + "\n") }
+    scan_cache_save()
+    return rows
+}
+
+// ==================== 分片扫描任务（大库不阻塞 HTTP，每轮 status 处理约 0.5 秒） ====================
+export struct ScanJob {
+    bool active = false
+    bool finished = false
+    string error = ""
+    string root = ""
+    bool readonly = false
+    int total = 0
+    int done = 0
+    int cacheHits = 0
+    Array[string] queue = []
+    int pos = 0
+    Array[Array[string]] rows = []
+}
+
+export var gScan = new ScanJob()
+
+export func scan_start(string rootPath, bool recursive): Dict {
+    if gScan.active { return {ok: false, error: "已有扫描任务在进行中，请稍候"} }
+    int ri = roots.owner_of(rootPath)
+    if ri < 0 { return {ok: false, error: "该目录未在音乐库根目录中配置"} }
+    Array[string] paths = collect_paths(rootPath, recursive)
+    gScan.active = true
+    gScan.finished = false
+    gScan.error = ""
+    gScan.root = rootPath
+    gScan.readonly = roots.readonly_at(ri)
+    gScan.total = paths.len()
+    gScan.done = 0
+    gScan.cacheHits = 0
+    gScan.queue = paths
+    gScan.pos = 0
+    gScan.rows = []
+    if paths.len() == 0 {
+        gScan.active = false
+        gScan.finished = true
+    }
+    return {ok: true, total: paths.len()}
+}
+
+func scan_finish() {
+    try { lib.mark_keeps(gScan.rows) } catch e { print("[warn] 重复分组标记失败：" + _str(e) + "\n") }
+    scan_cache_save()
+    gScan.active = false
+    gScan.finished = true
+    gScan.queue = []
+}
+
+func scan_step() {
+    if not gScan.active { return }
+    int t0 = _int(times.ms())
+    while gScan.pos < gScan.queue.len() {
+        string p = gScan.queue[gScan.pos]
+        Array[string] one = scan_probe(p)
+        if one.len() > 0 { gScan.rows.add(one) }
+        gScan.pos = gScan.pos + 1
+        gScan.done = gScan.done + 1
+        if _int(times.ms()) - t0 > 1500 { break }
+    }
+    if gScan.pos >= gScan.queue.len() { scan_finish() }
+}
+
+export func scan_status(): Dict {
+    if gScan.active { scan_step() }
+    Array[Dict] rowsOut = []
+    if gScan.finished {
+        for gScan.rows to r { rowsOut.add(st.lib_row_dict(r)) }
+    }
+    return {ok: true, active: gScan.active, finished: gScan.finished, error: gScan.error,
+            root: gScan.root, readonly: gScan.readonly, total: gScan.total, done: gScan.done,
+            rows: rowsOut}
+}
+
+export func scan_cancel(): Dict {
+    if not gScan.active { return {ok: false, error: "没有正在进行的扫描"} }
+    gScan.active = false
+    gScan.finished = false
+    gScan.queue = []
+    gScan.rows = []
+    return {ok: true}
+}
+
 // ==================== 体检 ====================
 // 返回 [{path, song, cat, level, issue, detail, fixable}]
 // ==================== 忽略列表 ====================
@@ -198,38 +419,95 @@ func ignore_key_of(Array[Dict] items): Dict[string, bool] {
     return m
 }
 
-// ==================== 体检（按歌曲聚合） ====================
-export func health(string rootPath, bool recursive): Dict {
-    Array[Array[string]] rows = scan(rootPath, recursive, true)
+// ==================== 体检（按歌曲聚合，分片执行） ====================
+func h_split_name(string stem): Array[string] {
+    int k = stem.find(" - ")
+    if k < 0 { return [stem, ""] }
+    return [stem.slice(0, k - 1).trim(), stem.slice(k + 3, stem.len() - 1).trim()]
+}
+
+// 读一个文件的扫描行 + 歌词/封面信息（只读一次标签）
+func health_probe(string p): Dict {
+    audio.TagInfo tg = read_tag_safe(p)
+    string title = ""
+    string artist = ""
+    string album = ""
+    if tg.ok {
+        title = tg.title.trim()
+        artist = tg.artist.trim()
+        album = tg.album.trim()
+    }
+    string stem = dirs.stem(dirs.basename(p))
+    if title == "" {
+        Array[string] sp = h_split_name(stem)
+        title = sp[0]
+        if artist == "" { artist = sp[1] }
+    }
+    int dur = 0
+    int sr = 0
+    try {
+        var d = audio.createDecoder(p)
+        if d.isOpen() {
+            dur = d.getDuration()
+            sr = d.getSampleRate()
+            d.close()
+        }
+    } catch e {
+        dur = 0
+    }
+    int sz = file_size(p)
+    string ext = dirs.extname(p)
+    int rank = lib.rank_of(ext, sz, dur, sr)
+    Array[string] vtags = ms.version_tags(title)
+    string vk = strings.join(vtags, "+")
+    string key = ms.norm(title) + "|" + ms.norm(artist) + "|" + vk
+    Array[string] row = [p, title, artist, album, ext, _str(sz), _str(dur), _str(sr), _str(rank), lib.qname_of(rank), key, "0"]
+    return {row: row, lrc: side_lrc(p), cov: side_cover(p),
+            embLrc: (tg.ok and tg.lyric.trim() != ""), embCov: (tg.ok and tg.picBytes > 0)}
+}
+
+func health_build(Array[Array[string]] rows, Array[Dict] extras): Dict {
     Dict[string, bool] ig = ignore_key_of(load_ignores())
+    try { lib.mark_keeps(rows) } catch e { print("[warn] 重复分组标记失败：" + _str(e) + "\n") }
     Dict[string, int] cnts = {}
     int z = 0
     while z < rows.len() {
         string k = lib.lib_key(rows[z])
-        if k != "" and k != "||" {
+        if k != "" and k != "||" and not k.starts_with("g") {
             if cnts.has(k) { cnts[k] = cnts[k] + 1 } else { cnts[k] = 1 }
         }
         z = z + 1
     }
+    // mark_keeps 会把 LIB_KEY 改写成 "g<组号>"：按组号统计重复数
+    Dict[string, int] gcnt = {}
+    int z1 = 0
+    while z1 < rows.len() {
+        string gk = lib.lib_key(rows[z1])
+        if gk.starts_with("g") {
+            if gcnt.has(gk) { gcnt[gk] = gcnt[gk] + 1 } else { gcnt[gk] = 1 }
+        }
+        z1 = z1 + 1
+    }
+    cnts = gcnt
     Array[Dict] songs = []
-    Dict[string, int] byCat = {audio: 0, lyric: 0, cover: 0, tag: 0, dup: 0}
+    Dict[string, any] byCat = {audio: 0, lyric: 0, cover: 0, tag: 0, dup: 0}
     int songsWithIssue = 0
     int issueTotal = 0
     int i = 0
     while i < rows.len() {
         Array[string] r = rows[i]
+        Dict ex = extras[i]
         string p = lib.lib_path(r)
         string song = lib.lib_title(r) + " - " + lib.lib_artist(r)
         int rank = lib.lib_rank(r)
         int sz = lib.lib_size(r)
         int dur = lib.lib_dur(r)
-        audio.TagInfo tg = read_tag_safe(p)
-        string lrc = side_lrc(p)
-        string cov = side_cover(p)
+        string lrc = _str(ex.get("lrc", ""))
+        string cov = _str(ex.get("cov", ""))
         bool hasLrc = lrc != ""
         bool hasCov = cov != ""
-        bool embLrc = tg.ok and tg.lyric.trim() != ""
-        bool embCov = tg.ok and tg.picBytes > 0
+        bool embLrc = _is_true(ex.get("embLrc", false))
+        bool embCov = _is_true(ex.get("embCov", false))
         Array[Dict] issues = []
         string level = "提示"
 
@@ -310,7 +588,7 @@ export func health(string rootPath, bool recursive): Dict {
             string icat = _str(it.get("cat", ""))
             if ig.has(p + "|" + icat) { continue }
             kept.add(it)
-            if byCat.has(icat) { byCat[icat] = byCat[icat] + 1 }
+            if byCat.has(icat) { byCat[icat] = _int(byCat[icat]) + 1 }
         }
         if kept.len() > 0 {
             bool fx = false
@@ -338,6 +616,103 @@ export func health(string rootPath, bool recursive): Dict {
         i = i + 1
     }
     return {songs: songs, summary: {songs: rows.len(), songsWithIssue: songsWithIssue, issues: issueTotal, byCat: byCat}, scanned: rows.len()}
+}
+
+// 旧同步版本（保留兼容）
+export func health(string rootPath, bool recursive): Dict {
+    Array[Array[string]] rows = scan(rootPath, recursive, true)
+    Array[Dict] extras = []
+    for rows to r {
+        string p = lib.lib_path(r)
+        extras.add({lrc: side_lrc(p), cov: side_cover(p),
+                    embLrc: false, embCov: read_tag_safe(p).picBytes > 0})
+    }
+    return health_build(rows, extras)
+}
+
+export struct HealthJob {
+    bool active = false
+    bool finished = false
+    string error = ""
+    string root = ""
+    bool readonly = false
+    int total = 0
+    int done = 0
+    Array[string] queue = []
+    int pos = 0
+    Array[Array[string]] rows = []
+    Array[Dict] extras = []
+    Array[Dict] songs = []
+    Dict summary = {}
+    int scanned = 0
+}
+
+export var gHealth = new HealthJob()
+
+export func health_start(string rootPath, bool recursive): Dict {
+    if gHealth.active { return {ok: false, error: "已有体检任务在进行中，请稍候"} }
+    int ri = roots.owner_of(rootPath)
+    if ri < 0 { return {ok: false, error: "该目录未在音乐库根目录中配置"} }
+    Array[string] paths = collect_paths(rootPath, recursive)
+    gHealth.active = true
+    gHealth.finished = false
+    gHealth.error = ""
+    gHealth.root = rootPath
+    gHealth.readonly = roots.readonly_at(ri)
+    gHealth.total = paths.len()
+    gHealth.done = 0
+    gHealth.queue = paths
+    gHealth.pos = 0
+    gHealth.rows = []
+    gHealth.extras = []
+    gHealth.songs = []
+    gHealth.summary = {}
+    gHealth.scanned = 0
+    if paths.len() == 0 {
+        gHealth.active = false
+        gHealth.finished = true
+        gHealth.summary = {songs: 0, songsWithIssue: 0, issues: 0, byCat: {audio: 0, lyric: 0, cover: 0, tag: 0, dup: 0}}
+    }
+    return {ok: true, total: paths.len()}
+}
+
+func health_step() {
+    if not gHealth.active { return }
+    int t0 = _int(times.ms())
+    while gHealth.pos < gHealth.queue.len() {
+        string p = gHealth.queue[gHealth.pos]
+        Dict pr = health_probe(p)
+        var rv = pr.get("row", null)
+        if rv is Array => ra {
+            Array[string] row = []
+            for ra to x { row.add(_str(x)) }
+            gHealth.rows.add(row)
+            gHealth.extras.add(pr)
+        }
+        gHealth.pos = gHealth.pos + 1
+        gHealth.done = gHealth.done + 1
+        if _int(times.ms()) - t0 > 1500 { break }
+    }
+    if gHealth.pos >= gHealth.queue.len() {
+        Dict r = health_build(gHealth.rows, gHealth.extras)
+        gHealth.songs = r.get("songs", [])
+        gHealth.summary = r.get("summary", {})
+        gHealth.scanned = _int(r.get("scanned", 0))
+        gHealth.queue = []
+        gHealth.active = false
+        gHealth.finished = true
+    }
+}
+
+export func health_status(): Dict {
+    if gHealth.active { health_step() }
+    Array[Dict] songsOut = []
+    if gHealth.finished {
+        for gHealth.songs to s0 { songsOut.add(s0) }
+    }
+    return {ok: true, active: gHealth.active, finished: gHealth.finished, error: gHealth.error,
+            root: gHealth.root, total: gHealth.total, done: gHealth.done,
+            songs: songsOut, summary: gHealth.summary, scanned: gHealth.scanned}
 }
 
 // ==================== 补全 ====================
@@ -1132,7 +1507,7 @@ export func organize_preview(string rootPath, string pathTpl, string nameTpl, bo
     int oi = roots.owner_of(rootPath)
     if roots.readonly_at(oi) { return {ok: false, error: "该根目录为只读，不能整理"} }
     Array[Array[string]] recs = hist.load()
-    Array[Array[string]] rows = scan(rootPath, roots.recursive_at(oi), true)
+    Array[Array[string]] rows = scan_cached(rootPath, roots.recursive_at(oi))
     Array[Dict] out = []
     int change = 0
     int conflict = 0
@@ -1823,6 +2198,55 @@ export func preview_clean() {
 
 // ==================== 标签元数据补全（多平台对比） ====================
 // 返回 [{path,title,artist,album,duration,quality,cands:[{src,pct,title,artist,album,duration,ext,sizetext,cover}]}]
+func meta_one(string p, Array[string] srcs, int limit): Dict {
+    Array[string] row = []
+    try { row = lib.scan_one(p) } catch e { row = [] }
+    if row.len() == 0 { return {} }
+    string title = lib.lib_title(row)
+    string artist = lib.lib_artist(row)
+    string album = lib.lib_album(row)
+    string dur = _str(lib.lib_dur(row))
+    string kw = title
+    if artist != "" { kw = title + " " + artist }
+    Array[Dict] cands = []
+    for srcs to s0 {
+        string src = _str(s0)
+        Array[Array[string]] cs = []
+        try { cs = im.search_keyword(kw, title, artist, [src], limit) } catch e { cs = [] }
+        int k = 0
+        for cs to c {
+            if k >= 1 { break }
+            int pct = im.mr_pct(c)
+            if pct < 55 { continue }
+            string ct = im.mr_name(c)
+            string ca = im.mr_artist(c)
+            string cb = im.mr_album(c)
+            string cd = im.mr_duration(c)
+            cands.add({src: src, pct: pct, title: ct, artist: ca, album: cb, duration: cd,
+                       ext: im.mr_ext(c), sizetext: im.mr_sizetext(c), cover: im.mr_cover(c),
+                       id: im.mr_id(c)})
+            k = k + 1
+        }
+    }
+    Array[Dict] sorted = []
+    for cands to c {
+        int pos = sorted.len()
+        int i = 0
+        while i < sorted.len() {
+            if _int(c.get("pct", 0)) > _int(sorted[i].get("pct", 0)) {
+                pos = i
+                i = sorted.len()
+            } else {
+                i = i + 1
+            }
+        }
+        sorted.insert(pos, c)
+    }
+    return {path: p, title: title, artist: artist, album: album, duration: dur,
+            quality: lib.lib_qname(row), cands: sorted,
+            saved: _str(meta_of(p).get("src", ""))}
+}
+
 export func meta_preview(Array[string] paths, Array[string] srcs, int limit): Dict {
     if paths.len() == 0 { return {ok: false, error: "没有选择曲目"} }
     if paths.len() > 30 { return {ok: false, error: "一次最多补全 30 首歌曲信息"} }
@@ -1832,55 +2256,78 @@ export func meta_preview(Array[string] paths, Array[string] srcs, int limit): Di
     for paths to p0 {
         string p = roots.clean_path(p0)
         if p == "" or not files.exists(p) { continue }
-        Array[string] row = []
-        try { row = lib.scan_one(p) } catch e { row = [] }
-        if row.len() == 0 { continue }
-        string title = lib.lib_title(row)
-        string artist = lib.lib_artist(row)
-        string album = lib.lib_album(row)
-        string dur = _str(lib.lib_dur(row))
-        string kw = title
-        if artist != "" { kw = title + " " + artist }
-        Array[Dict] cands = []
-        for srcs to s0 {
-            string src = _str(s0)
-            Array[Array[string]] cs = []
-            try { cs = im.search_keyword(kw, title, artist, [src], limit) } catch e { cs = [] }
-            int k = 0
-            for cs to c {
-                if k >= 1 { break }
-                int pct = im.mr_pct(c)
-                if pct < 55 { continue }
-                string ct = im.mr_name(c)
-                string ca = im.mr_artist(c)
-                string cb = im.mr_album(c)
-                string cd = im.mr_duration(c)
-                cands.add({src: src, pct: pct, title: ct, artist: ca, album: cb, duration: cd,
-                           ext: im.mr_ext(c), sizetext: im.mr_sizetext(c), cover: im.mr_cover(c),
-                           id: im.mr_id(c)})
-                k = k + 1
-            }
-        }
-        // 排序：匹配度降序
-        Array[Dict] sorted = []
-        for cands to c {
-            int pos = sorted.len()
-            int i = 0
-            while i < sorted.len() {
-                if _int(c.get("pct", 0)) > _int(sorted[i].get("pct", 0)) {
-                    pos = i
-                    i = sorted.len()
-                } else {
-                    i = i + 1
-                }
-            }
-            sorted.insert(pos, c)
-        }
-        rows.add({path: p, title: title, artist: artist, album: album, duration: dur,
-                  quality: lib.lib_qname(row), cands: sorted,
-                  saved: _str(meta_of(p).get("src", ""))})
+        Dict one = meta_one(p, srcs, limit)
+        if one.len() > 0 { rows.add(one) }
     }
     return {ok: true, rows: rows}
+}
+
+export struct MetaJob {
+    bool active = false
+    bool finished = false
+    string error = ""
+    int total = 0
+    int done = 0
+    Array[string] queue = []
+    int pos = 0
+    Array[string] srcs = []
+    int limit = 5
+    Array[Dict] rows = []
+}
+
+export var gMeta = new MetaJob()
+
+export func meta_preview_start(Array[string] paths, Array[string] srcs, int limit): Dict {
+    if gMeta.active { return {ok: false, error: "已有歌曲信息检索在进行中，请稍候"} }
+    if paths.len() == 0 { return {ok: false, error: "没有选择曲目"} }
+    if paths.len() > 30 { return {ok: false, error: "一次最多补全 30 首歌曲信息"} }
+    if srcs.len() == 0 { srcs = ["netease", "qq", "kugou", "kuwo"] }
+    if limit <= 0 { limit = 5 }
+    Array[string] clean = []
+    for paths to p0 {
+        string p = roots.clean_path(p0)
+        if p == "" or not files.exists(p) { continue }
+        bool dup = false
+        for clean to x { if x == p { dup = true } }
+        if not dup { clean.add(p) }
+    }
+    if clean.len() == 0 { return {ok: false, error: "没有可检索的曲目"} }
+    gMeta.active = true
+    gMeta.finished = false
+    gMeta.error = ""
+    gMeta.total = clean.len()
+    gMeta.done = 0
+    gMeta.queue = clean
+    gMeta.pos = 0
+    gMeta.srcs = srcs
+    gMeta.limit = limit
+    gMeta.rows = []
+    return {ok: true, total: clean.len()}
+}
+
+export func meta_preview_status(): Dict {
+    if gMeta.active and (not gMeta.finished) {
+        int t0 = _int(times.ms())
+        while gMeta.pos < gMeta.queue.len() {
+            string p = gMeta.queue[gMeta.pos]
+            Dict one = meta_one(p, gMeta.srcs, gMeta.limit)
+            if one.len() > 0 { gMeta.rows.add(one) }
+            gMeta.pos = gMeta.pos + 1
+            gMeta.done = gMeta.done + 1
+            if _int(times.ms()) - t0 > 6000 { break }
+        }
+        if gMeta.pos >= gMeta.queue.len() {
+            gMeta.active = false
+            gMeta.finished = true
+            gMeta.queue = []
+        }
+    }
+    Array[Dict] out = []
+    if gMeta.finished {
+        for gMeta.rows to r { out.add(r) }
+    }
+    return {ok: true, active: gMeta.active, finished: gMeta.finished, error: gMeta.error,
+            total: gMeta.total, done: gMeta.done, rows: out}
 }
 
 // 保存用户选择的平台元数据到本地（不改音频文件）
@@ -1919,7 +2366,7 @@ export func local_index(): Array[Dict] {
         string rp = roots.path_at(ri)
         bool rec = roots.recursive_at(ri)
         Array[Array[string]] rows = []
-        try { rows = scan(rp, rec, false) } catch e { rows = [] }
+        try { rows = scan_cache_only(rp, rec) } catch e { rows = [] }
         for rows to r {
             out.add({
                 path: lib.lib_path(r), title: lib.lib_title(r), artist: lib.lib_artist(r),
