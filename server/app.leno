@@ -274,6 +274,7 @@ func h_file(Dict req): Dict {
         if sr == "" { return http.notFound() }
         target = dirs.join(st.out_dir(), sr)
     }
+    if not roots.is_allowed_path(target) { return http.notFound() }
     string data = read_bytes_safe(target)
     if data == "" { return http.notFound() }
     return http.bytes(data, ctype_of(target))
@@ -305,7 +306,9 @@ func h_roots_remove(Dict req): Dict {
 
 func h_dirs(Dict req): Dict {
     string path = http.query(req, "path", "")
-    return http.json(roots.browse(path))
+    Dict r = roots.browse(path)
+    if not bool_of(r.get("ok", false), false) { return http.jsonStatus(400, r) }
+    return http.json(r)
 }
 
 // ==================== 音乐库 ====================

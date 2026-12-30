@@ -1346,6 +1346,7 @@ export func recycle_restore(string rootPath, string rel): Dict {
     string r = roots.clean_path(rel)
     if r == "" { return {ok: false, error: "非法路径"} }
     string src = dirs.join(rc, r)
+    if not roots.in_root(src, rc) { return {ok: false, error: "非法路径"} }
     if not files.exists(src) { return {ok: false, error: "文件不存在"} }
     // rel = 日期/子路径/文件 → 回到 root/子路径/文件
     Array[string] segs = r.split("/")
@@ -1418,6 +1419,7 @@ export func recycle_purge(string rootPath, string rel): Dict {
     string p = roots.clean_path(dirs.join(rc, r))
     string rcp = roots.clean_path(rc)
     if not p.starts_with(rcp + "/") { return {ok: false, error: "非法路径"} }
+    if not roots.in_root(p, rc) { return {ok: false, error: "非法路径"} }
     if not files.exists(p) { return {ok: false, error: "文件不存在"} }
     try {
         files.delete(p)
@@ -2840,7 +2842,7 @@ export func meta_preview(Array[string] paths, Array[string] srcs, int limit): Di
     Array[Dict] rows = []
     for paths to p0 {
         string p = roots.clean_path(p0)
-        if p == "" or not files.exists(p) { continue }
+        if p == "" or roots.owner_of(p) < 0 or not files.exists(p) { continue }
         Dict one = meta_one(p, srcs, limit)
         if one.len() > 0 { rows.add(one) }
     }
@@ -2923,8 +2925,8 @@ export func meta_apply(Array[Dict] items): Dict {
     if itemsMap is Dict => mm { m = mm }
     int n = 0
     for items to it {
-        string p = _str(it.get("path", ""))
-        if p == "" { continue }
+        string p = roots.clean_path(_str(it.get("path", "")))
+        if p == "" or roots.owner_of(p) < 0 { continue }
         m[p] = {
             src: _str(it.get("src", "")), title: _str(it.get("title", "")), artist: _str(it.get("artist", "")),
             album: _str(it.get("album", "")), duration: _str(it.get("duration", "")), cover: _str(it.get("cover", "")),
@@ -3470,11 +3472,12 @@ export func dup_merge(string rootPath, string keepPath, Array[string] others): D
     int ri = roots.owner_of(rootPath)
     if ri < 0 { return {ok: false, error: "根目录未配置"} }
     if roots.readonly_at(ri) { return {ok: false, error: "该根目录为只读"} }
+    if not roots.in_root(keepPath, rootPath) { return {ok: false, error: "保留曲目不在该音乐库目录内"} }
     if not files.exists(keepPath) { return {ok: false, error: "保留的文件不存在：" + keepPath} }
     int merged = 0
     for others to p {
         if p == keepPath { continue }
-        if not roots.is_within(p, rootPath) { continue }
+        if not roots.in_root(p, rootPath) { continue }
         if not files.exists(p) { continue }
         // 歌词
         string lk = side_lrc(keepPath)
@@ -3518,7 +3521,7 @@ export func dup_recycle(string rootPath, Array[string] paths): Dict {
     Array[Dict] results = []
     int okN = 0
     for paths to p {
-        if not roots.is_within(p, rootPath) {
+        if not roots.in_root(p, rootPath) {
             results.add({path: p, ok: false, msg: "不在该音乐库目录内"})
             continue
         }

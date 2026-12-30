@@ -10,6 +10,7 @@ import files
 import strings
 import jsons
 import "Sys" as sys
+import times
 import "./state.leno" as st
 
 export struct Root {
@@ -48,6 +49,96 @@ export func is_within(string p, string base): bool {
     if c == b { return true }
     if b == "/" { return c.starts_with("/") }
     return c.starts_with(b + "/")
+}
+
+// ==================== 存储卷 / 授权路径安全校验 ====================
+// 上架审核要求：接受用户路径的接口必须在后端做规范化 + 真实路径校验，
+// 只允许「实际存在的 /volN 存储卷 + 已授权目录 + 应用自身数据/下载目录」，
+// 解析符号链接后再判断，拒绝 /、/etc、/tmp、../、/vol1-fake、"/vol1/share-other" 等。
+export func real_path(string p): string {
+    string c = clean_path(p)
+    if c == "" { return "" }
+    string r = ""
+    try { r = dirs.abspath(c) } catch e { return "" }
+    return clean_path(r)
+}
+
+Array[string] gVolCache = []
+int gVolCacheAt = 0
+
+func vol_list(): Array[string] {
+    int now = times.now()
+    if gVolCache.len() > 0 and now - gVolCacheAt < 60 { return gVolCache }
+    Array[string] out = []
+    int i = 1
+    while i <= 64 {
+        string v = "/vol" + _str(i)
+        bool ok = false
+        try {
+            var so = dirs.stat(v)
+            ok = so.exists and so.is_dir
+        } catch e { ok = false }
+        if ok { out.add(v) }
+        i = i + 1
+    }
+    gVolCache = out
+    gVolCacheAt = now
+    return gVolCache
+}
+
+func on_volume(string real): bool {
+    for vol_list() to v {
+        if is_within(real, _str(v)) { return true }
+    }
+    return false
+}
+
+func is_fn_mode(): bool {
+    return _env_or("TRIM_APPDEST", "") != "" or _env_or("TRIM_PKGVAR", "") != ""
+}
+
+func mount_list(): Array[string] {
+    Array[string] out = []
+    string raw = ""
+    try { raw = files.read("/proc/self/mounts") } catch e { return out }
+    for raw.split("\n") to line0 {
+        string line = _str(line0)
+        Array[string] parts = line.split(" ")
+        if parts.len() < 3 { continue }
+        string mp = _str(parts[1])
+        string fs = _str(parts[2])
+        if mp == "/" or mp.starts_with("/proc") or mp.starts_with("/sys") or mp.starts_with("/dev") or mp.starts_with("/etc") or mp.starts_with("/run") or mp.starts_with("/usr") or mp.starts_with("/var") or mp.starts_with("/tmp") or mp.starts_with("/bin") or mp.starts_with("/lib") { continue }
+        if fs == "overlay" or fs == "tmpfs" or fs == "proc" or fs == "sysfs" or fs == "devpts" or fs == "cgroup2" or fs == "mqueue" { continue }
+        bool has = false
+        for out to o { if o == mp { has = true } }
+        if not has { out.add(mp) }
+    }
+    return out
+}
+
+func in_storage(string real): bool {
+    if real == "" or real == "/" { return false }
+    if is_fn_mode() {
+        if on_volume(real) { return true }
+    } else {
+        for mount_list() to m0 {
+            string mr = real_path(_str(m0))
+            if mr != "" and is_within(real, mr) { return true }
+        }
+        if is_within(real, "/downloads") or is_within(real, "/data") { return true }
+    }
+    string dr = real_path(st.data_dir())
+    if dr != "" and is_within(real, dr) { return true }
+    string odr = real_path(st.out_dir())
+    if odr != "" and is_within(real, odr) { return true }
+    return false
+}
+
+export func in_root(string p, string root): bool {
+    string rp = real_path(root)
+    string pp = real_path(p)
+    if rp == "" or pp == "" { return false }
+    return is_within(pp, rp)
 }
 
 export func ensure() {
@@ -117,26 +208,32 @@ export func index_of(string path): int {
     ensure()
     string c = clean_path(path)
     if c == "" { return -1 }
+    string rc = real_path(c)
     int i = 0
     while i < gRoots.len() {
         if gRoots[i].path == c { return i }
+        if rc != "" and real_path(gRoots[i].path) == rc { return i }
         i = i + 1
     }
     return -1
 }
 
-// 文件路径所属根目录下标（最长前缀匹配）
+// 文件路径所属根目录下标（最长前缀匹配；解析符号链接后必须仍在根目录内）
 export func owner_of(string path): int {
     ensure()
     string c = clean_path(path)
-    if c == "" { return -1 }
+    if c == "" or c == "/" { return -1 }
+    string real = real_path(c)
+    if real == "" or real == "/" { return -1 }
+    if not in_storage(real) { return -1 }
     int best = -1
     int bestLen = -1
     int i = 0
     while i < gRoots.len() {
-        if is_within(c, gRoots[i].path) and gRoots[i].path.len() > bestLen {
+        string rr = real_path(gRoots[i].path)
+        if rr != "" and is_within(real, rr) and rr.len() > bestLen {
             best = i
-            bestLen = gRoots[i].path.len()
+            bestLen = rr.len()
         }
         i = i + 1
     }
@@ -195,18 +292,24 @@ export func add(string path, string name, bool readonly): Dict {
     ensure()
     string c = clean_path(path)
     if c == "" or not c.starts_with("/") { return {ok: false, error: "请输入绝对路径（以 / 开头）"} }
-    if index_of(c) >= 0 { return {ok: false, error: "这个目录已经添加过了"} }
+    if c == "/" { return {ok: false, error: "不允许添加根目录"} }
+    string real = real_path(c)
+    if real == "" or real == "/" { return {ok: false, error: "路径无效"} }
+    if not is_allowed_path(real) {
+        return {ok: false, error: "只允许添加存储卷（/vol*）内的已授权目录；请先在飞牛应用设置中授权该目录（Docker 需先挂载）"}
+    }
+    if index_of(real) >= 0 { return {ok: false, error: "这个目录已经添加过了"} }
     if gRoots.len() >= 20 { return {ok: false, error: "最多添加 20 个根目录"} }
     bool ex = false
     try {
-        var s = dirs.stat(c)
+        var s = dirs.stat(real)
         ex = s.exists and s.is_dir
     } catch e {
         ex = false
     }
-    if not ex { return {ok: false, error: "目录不存在或应用无权访问：" + c} }
+    if not ex { return {ok: false, error: "目录不存在或应用无权访问：" + real} }
     Root r = new Root()
-    r.path = c
+    r.path = real
     r.name = name.trim()
     if r.name == "" { r.name = dirs.basename(c) }
     r.readonly = readonly
@@ -353,44 +456,70 @@ func container_mounts(): Array[string] {
     return out
 }
 
-export func places(): Array[string] {
+func env_paths(string name): Array[string] {
     Array[string] out = []
-    add_unique(out, st.out_dir())
-    add_unique(out, st.data_dir())
-    if fnos_mode() {
-        for fnos_folders() to p0 { add_unique(out, p0) }
-    } else {
-        add_unique(out, "/downloads")
-        add_unique(out, "/data")
-        for container_mounts() to p1 { add_unique(out, p1) }
+    string raw = _env_or(name, "")
+    if raw == "" { return out }
+    for raw.split(":") to p0 {
+        string p = _str(p0).trim()
+        if p != "" { add_unique(out, real_path(p)) }
     }
-    ensure()
-    for gRoots to r { add_unique(out, r.path) }
     return out
 }
 
-func allowed_path(string path): bool {
-    Array[string] ps = places()
-    for ps to p {
-        if is_within(path, p) { return true }
+// 允许访问的目录集合：应用数据/下载目录 + 飞牛授权目录 + 已配置根目录（且都在存储池内）
+func authorized_bases(): Array[string] {
+    Array[string] out = []
+    add_unique(out, real_path(st.data_dir()))
+    add_unique(out, real_path(st.out_dir()))
+    for env_paths("TRIM_DATA_ACCESSIBLE_PATHS") to p0 { add_unique(out, _str(p0)) }
+    for env_paths("TRIM_DATA_SHARE_PATHS") to p1 { add_unique(out, _str(p1)) }
+    if is_fn_mode() {
+        for fnos_folders() to p2 { add_unique(out, real_path(p2)) }
+    } else {
+        for container_mounts() to m0 { add_unique(out, real_path(_str(m0))) }
     }
     ensure()
-    for gRoots to r {
-        if r.path == path or is_within(path, r.path) { return true }
+    for gRoots to r { add_unique(out, real_path(r.path)) }
+    Array[string] keep = []
+    for out to b {
+        string rb = real_path(_str(b))
+        if rb != "" and in_storage(rb) { add_unique(keep, rb) }
+    }
+    return keep
+}
+
+export func is_allowed_path(string p): bool {
+    string real = real_path(p)
+    if real == "" or real == "/" { return false }
+    if not in_storage(real) { return false }
+    for authorized_bases() to b {
+        if is_within(real, _str(b)) { return true }
     }
     return false
+}
+
+export func places(): Array[string] {
+    Array[string] out = []
+    for authorized_bases() to b0 { add_unique(out, _str(b0)) }
+    return out
 }
 
 // 列出某个目录下的子目录；path 为空时列出可选起始位置
 export func browse(string path): Dict {
     ensure()
     string c = clean_path(path)
+    if c == "" and path.trim() != "" {
+        return {ok: false, error: "非法路径"}
+    }
     if c == "" {
         Array[Dict] ds = []
-        for places() to p0 {
-            ds.add({name: p0, path: p0, isPlace: true})
-        }
-        return {ok: true, path: "", parent: "", dirs: ds, places: places()}
+        Array[string] pl = places()
+        for pl to p0 { ds.add({name: p0, path: p0, isPlace: true}) }
+        return {ok: true, path: "", parent: "", dirs: ds, places: pl}
+    }
+    if not is_allowed_path(c) {
+        return {ok: false, error: "只允许访问存储卷内已授权的目录；请先在飞牛应用设置中授权目录（Docker 需先挂载）"}
     }
     bool ex = false
     try {
@@ -400,17 +529,6 @@ export func browse(string path): Dict {
         ex = false
     }
     if not ex { return {ok: false, error: "目录不存在或无权访问"} }
-    if not allowed_path(c) {
-        // 手动输入的路径：只要应用用户确实能读取就允许（最终以系统 ACL 为准）
-        bool can = false
-        try {
-            var _ls = dirs.listdir(c)
-            can = true
-        } catch e {
-            can = false
-        }
-        if not can { return {ok: false, error: "应用无权访问该目录（飞牛需先授权，Docker 需先挂载）"} }
-    }
     Array[Dict] ds = []
     try {
         Array[string] names = []
@@ -418,6 +536,9 @@ export func browse(string path): Dict {
             string nm = _str(nm0)
             if nm == "" or nm.starts_with(".") or nm.starts_with("@") { continue }
             string p = dirs.join(c, nm)
+            bool sym = false
+            try { sym = dirs.is_symlink(p) } catch e { sym = false }
+            if sym { continue }
             bool isd = false
             try { isd = dirs.is_dir(p) } catch e { isd = false }
             if isd { names.add(nm) }
@@ -430,7 +551,7 @@ export func browse(string path): Dict {
     string parent = ""
     if c != "/" {
         string p2 = dirs.dirname(c)
-        if p2 != c and allowed_path(p2) { parent = p2 }
+        if p2 != c and p2 != "/" and is_allowed_path(p2) { parent = p2 }
     }
     return {ok: true, path: c, parent: parent, dirs: ds, places: places()}
 }

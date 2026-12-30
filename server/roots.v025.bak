@@ -1,0 +1,436 @@
+// roots.leno — 音乐库多根目录（v0.2）
+//
+// roots.json: {roots: [{path, name, readonly, recursive}]}
+//   - 默认根目录 = 下载目录（可写）
+//   - 每个根目录独立配置：只读 / 是否包含子目录
+//   - 只读根：可扫描/浏览/体检/查重/播放/导出，禁止写入、补全、整理、回收
+// 目录选择器：只列出应用当前可见的目录（Docker 已挂载 / 飞牛已授权），逐级浏览
+import dirs
+import files
+import strings
+import jsons
+import "Sys" as sys
+import "./state.leno" as st
+
+export struct Root {
+    string path = ""
+    string name = ""
+    bool readonly = false
+    bool recursive = true
+}
+
+Array[Root] gRoots = []
+export var gRootsLoaded = false
+
+func store_path(): string {
+    return dirs.join(st.data_dir(), "roots.json")
+}
+
+export func clean_path(string p): string {
+    string s = p.trim().replace("\\", "/")
+    // 折叠重复斜杠
+    while s.find("//") >= 0 { s = s.replace("//", "/") }
+    while s.len() > 1 and s.slice(s.len() - 1, s.len() - 1) == "/" {
+        s = s.slice(0, s.len() - 2)
+    }
+    if s == "/" { return "/" }
+    // 拒绝 .. 段
+    for s.split("/") to seg {
+        if _str(seg) == ".." { return "" }
+    }
+    return s
+}
+
+export func is_within(string p, string base): bool {
+    string c = clean_path(p)
+    string b = clean_path(base)
+    if c == "" or b == "" { return false }
+    if c == b { return true }
+    if b == "/" { return c.starts_with("/") }
+    return c.starts_with(b + "/")
+}
+
+export func ensure() {
+    if gRootsLoaded { return }
+    gRootsLoaded = true
+    string p = store_path()
+    if not files.exists(p) {
+        Root r = new Root()
+        r.path = clean_path(st.out_dir())
+        r.name = "下载目录"
+        r.readonly = false
+        r.recursive = true
+        gRoots.add(r)
+        save()
+        return
+    }
+    try {
+        var d = jsons.read_file(p)
+        if d is Dict => m {
+            var arr = m.get("roots", [])
+            if arr is Array => a0 {
+                for a0 to x {
+                    if x is Dict => xd {
+                        Root r2 = new Root()
+                        r2.path = clean_path(_str(xd.get("path", "")))
+                        r2.name = _str(xd.get("name", ""))
+                        r2.readonly = _b(xd.get("readonly", false))
+                        r2.recursive = _b(xd.get("recursive", true))
+                        if r2.path != "" { gRoots.add(r2) }
+                    }
+                }
+            }
+        }
+    } catch e {
+        print("[warn] 读取 roots.json 失败：" + _str(e) + "\n")
+    }
+    if gRoots.len() == 0 {
+        Root r3 = new Root()
+        r3.path = clean_path(st.out_dir())
+        r3.name = "下载目录"
+        gRoots.add(r3)
+        save()
+    }
+}
+
+func _b(any v): bool {
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    string s = _str(v).to_lower()
+    return s == "true" or s == "1"
+}
+
+func save() {
+    Array[Dict] arr = []
+    for gRoots to r {
+        arr.add({path: r.path, name: r.name, readonly: r.readonly, recursive: r.recursive})
+    }
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(store_path(), {version: 1, roots: arr})
+    } catch e {
+        print("[warn] 写入 roots.json 失败：" + _str(e) + "\n")
+    }
+}
+
+export func index_of(string path): int {
+    ensure()
+    string c = clean_path(path)
+    if c == "" { return -1 }
+    int i = 0
+    while i < gRoots.len() {
+        if gRoots[i].path == c { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+// 文件路径所属根目录下标（最长前缀匹配）
+export func owner_of(string path): int {
+    ensure()
+    string c = clean_path(path)
+    if c == "" { return -1 }
+    int best = -1
+    int bestLen = -1
+    int i = 0
+    while i < gRoots.len() {
+        if is_within(c, gRoots[i].path) and gRoots[i].path.len() > bestLen {
+            best = i
+            bestLen = gRoots[i].path.len()
+        }
+        i = i + 1
+    }
+    return best
+}
+
+export func can_write(string path): bool {
+    int i = owner_of(path)
+    if i < 0 { return false }
+    return not gRoots[i].readonly
+}
+
+
+export func path_at(int i): string {
+    ensure()
+    if i < 0 or i >= gRoots.len() { return "" }
+    return gRoots[i].path
+}
+
+export func readonly_at(int i): bool {
+    ensure()
+    if i < 0 or i >= gRoots.len() { return true }
+    return gRoots[i].readonly
+}
+
+export func recursive_at(int i): bool {
+    ensure()
+    if i < 0 or i >= gRoots.len() { return true }
+    return gRoots[i].recursive
+}
+
+export func count(): int {
+    ensure()
+    return gRoots.len()
+}
+
+export func list_dict(): Array[Dict] {
+    ensure()
+    Array[Dict] out = []
+    for gRoots to r {
+        bool ex = false
+        int sz = 0
+        try {
+            var s = dirs.stat(r.path)
+            ex = s.exists and s.is_dir
+            sz = s.size
+        } catch e {
+            ex = false
+        }
+        out.add({path: r.path, name: r.name, readonly: r.readonly, recursive: r.recursive, exists: ex})
+    }
+    return out
+}
+
+export func add(string path, string name, bool readonly): Dict {
+    ensure()
+    string c = clean_path(path)
+    if c == "" or not c.starts_with("/") { return {ok: false, error: "请输入绝对路径（以 / 开头）"} }
+    if index_of(c) >= 0 { return {ok: false, error: "这个目录已经添加过了"} }
+    if gRoots.len() >= 20 { return {ok: false, error: "最多添加 20 个根目录"} }
+    bool ex = false
+    try {
+        var s = dirs.stat(c)
+        ex = s.exists and s.is_dir
+    } catch e {
+        ex = false
+    }
+    if not ex { return {ok: false, error: "目录不存在或应用无权访问：" + c} }
+    Root r = new Root()
+    r.path = c
+    r.name = name.trim()
+    if r.name == "" { r.name = dirs.basename(c) }
+    r.readonly = readonly
+    r.recursive = true
+    gRoots.add(r)
+    save()
+    return {ok: true}
+}
+
+export func update(string path, bool readonly, bool recursive, string name): Dict {
+    int i = index_of(path)
+    if i < 0 { return {ok: false, error: "根目录不存在"} }
+    gRoots[i].readonly = readonly
+    gRoots[i].recursive = recursive
+    if name.trim() != "" { gRoots[i].name = name.trim() }
+    save()
+    return {ok: true}
+}
+
+export func remove(string path): Dict {
+    int i = index_of(path)
+    if i < 0 { return {ok: false, error: "根目录不存在"} }
+    Array[Root] keep = []
+    int k = 0
+    while k < gRoots.len() {
+        if k != i { keep.add(gRoots[k]) }
+        k = k + 1
+    }
+    gRoots = keep
+    save()
+    return {ok: true}
+}
+
+// ==================== 目录选择器：应用当前可见 / 已授权的目录 ====================
+export var gUid = 0
+
+export func set_uid(int u) {
+    if u > 0 { gUid = u }
+}
+
+func add_unique(Array[string] out, string p0) {
+    string p = clean_path(p0)
+    if p == "" { return }
+    bool ex = false
+    try {
+        var s = dirs.stat(p)
+        ex = s.exists and s.is_dir
+    } catch e {
+        ex = false
+    }
+    if not ex { return }
+    for out to o { if o == p { return } }
+    out.add(p)
+}
+
+func fnos_mode(): bool {
+    return _env_or("TRIM_API_TOKEN", "") != "" or _env_or("TRIM_APPDEST", "") != ""
+}
+
+// 飞牛：通过开放 API 查询管理员共享授权 + 当前用户授权目录
+// 返回 {paths: [...], diag: {mode, uid, shared:{code,msg,count}, user:{code,msg,count}, err}}
+export func fnos_query(): Dict {
+    Array[string] out = []
+    Dict diag = {mode: "fnos", uid: gUid, shared: {code: -1, msg: "未查询", count: 0}, user: {code: -1, msg: "未查询", count: 0}, err: ""}
+    string bridge = _env_or("LENOMUSIC_BRIDGE", "")
+    if bridge == "" {
+        diag["err"] = "未设置 LENOMUSIC_BRIDGE"
+        return {paths: out, diag: diag}
+    }
+    try {
+        var r = sys.exec("\"" + bridge + "\" folders lenomusic-web " + _str(gUid) + " 2>/dev/null", 5000)
+        string o = _str(r.get("out", ""))
+        int idx = 0
+        for o.split("\n") to line0 {
+            string ln = _str(line0).trim()
+            if ln == "" { continue }
+            string label = "shared"
+            if idx == 1 { label = "user" }
+            idx = idx + 1
+            try {
+                var v = jsons.decode(ln)
+                if v is Dict => d {
+                    int code = _int(d.get("code", -1))
+                    string msg = _str(d.get("msg", ""))
+                    Array[string] found = []
+                    var dd = d.get("data", null)
+                    if dd is Dict => dm {
+                        var ps = dm.get("paths", [])
+                        if ps is Array => a0 {
+                            for a0 to x { found.add(_str(x)) }
+                        }
+                    } eif dd is Array => a1 {
+                        for a1 to x2 { found.add(_str(x2)) }
+                    }
+                    for found to f0 { add_unique(out, f0) }
+                    Dict info = {code: code, msg: msg, count: found.len()}
+                    if label == "shared" { diag["shared"] = info } else { diag["user"] = info }
+                }
+            } catch e {
+                diag["err"] = "解析失败：" + _str(e)
+                print("[warn] 解析飞牛授权目录失败\n")
+            }
+        }
+    } catch e {
+        diag["err"] = "执行桥接失败：" + _str(e)
+        return {paths: out, diag: diag}
+    }
+    return {paths: out, diag: diag}
+}
+
+func fnos_folders(): Array[string] {
+    Dict q = fnos_query()
+    Array[string] out = []
+    var ps = q.get("paths", [])
+    if ps is Array => a0 {
+        for a0 to x { out.add(_str(x)) }
+    }
+    return out
+}
+
+export func fnos_diag(): Dict {
+    if fnos_mode() {
+        Dict q = fnos_query()
+        return q.get("diag", {})
+    }
+    return {mode: "docker", uid: 0, shared: {code: 0, msg: "Docker 模式不查询授权接口", count: 0}, user: {code: 0, msg: "", count: 0}, err: ""}
+}
+
+// Docker：只列出挂载进来的卷（不列系统目录）
+func container_mounts(): Array[string] {
+    Array[string] out = []
+    string raw = ""
+    try { raw = files.read("/proc/self/mounts") } catch e { return out }
+    for raw.split("\n") to line0 {
+        string line = _str(line0)
+        Array[string] parts = line.split(" ")
+        if parts.len() < 3 { continue }
+        string mp = _str(parts[1])
+        string fs = _str(parts[2])
+        if mp == "/" or mp.starts_with("/proc") or mp.starts_with("/sys") or mp.starts_with("/dev") or mp.starts_with("/etc") or mp.starts_with("/run") or mp.starts_with("/usr") or mp.starts_with("/var") or mp.starts_with("/tmp") or mp.starts_with("/bin") or mp.starts_with("/lib") { continue }
+        if fs == "overlay" or fs == "tmpfs" or fs == "proc" or fs == "sysfs" or fs == "devpts" or fs == "cgroup2" or fs == "mqueue" { continue }
+        add_unique(out, mp)
+    }
+    return out
+}
+
+export func places(): Array[string] {
+    Array[string] out = []
+    add_unique(out, st.out_dir())
+    add_unique(out, st.data_dir())
+    if fnos_mode() {
+        for fnos_folders() to p0 { add_unique(out, p0) }
+    } else {
+        add_unique(out, "/downloads")
+        add_unique(out, "/data")
+        for container_mounts() to p1 { add_unique(out, p1) }
+    }
+    ensure()
+    for gRoots to r { add_unique(out, r.path) }
+    return out
+}
+
+func allowed_path(string path): bool {
+    Array[string] ps = places()
+    for ps to p {
+        if is_within(path, p) { return true }
+    }
+    ensure()
+    for gRoots to r {
+        if r.path == path or is_within(path, r.path) { return true }
+    }
+    return false
+}
+
+// 列出某个目录下的子目录；path 为空时列出可选起始位置
+export func browse(string path): Dict {
+    ensure()
+    string c = clean_path(path)
+    if c == "" {
+        Array[Dict] ds = []
+        for places() to p0 {
+            ds.add({name: p0, path: p0, isPlace: true})
+        }
+        return {ok: true, path: "", parent: "", dirs: ds, places: places()}
+    }
+    bool ex = false
+    try {
+        var s = dirs.stat(c)
+        ex = s.exists and s.is_dir
+    } catch e {
+        ex = false
+    }
+    if not ex { return {ok: false, error: "目录不存在或无权访问"} }
+    if not allowed_path(c) {
+        // 手动输入的路径：只要应用用户确实能读取就允许（最终以系统 ACL 为准）
+        bool can = false
+        try {
+            var _ls = dirs.listdir(c)
+            can = true
+        } catch e {
+            can = false
+        }
+        if not can { return {ok: false, error: "应用无权访问该目录（飞牛需先授权，Docker 需先挂载）"} }
+    }
+    Array[Dict] ds = []
+    try {
+        Array[string] names = []
+        for dirs.listdir(c) to nm0 {
+            string nm = _str(nm0)
+            if nm == "" or nm.starts_with(".") or nm.starts_with("@") { continue }
+            string p = dirs.join(c, nm)
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if isd { names.add(nm) }
+        }
+        names.sort()
+        for names to nm { ds.add({name: nm, path: dirs.join(c, nm), isPlace: false}) }
+    } catch e {
+        return {ok: false, error: "读取目录失败：" + _str(e)}
+    }
+    string parent = ""
+    if c != "/" {
+        string p2 = dirs.dirname(c)
+        if p2 != c and allowed_path(p2) { parent = p2 }
+    }
+    return {ok: true, path: c, parent: parent, dirs: ds, places: places()}
+}

@@ -664,7 +664,7 @@ td.no-wrap{white-space:nowrap}
             <div id="rootList"></div>
             <div class="row" style="margin-top:10px">
               <button class="btn primary" id="btnAddRoot">添加目录</button>
-              <span class="muted">只列出应用当前可见的目录；也可在弹窗里手动输入路径</span>
+              <span class="muted">只列出应用当前可见 / 已授权的目录；手动输入仅限存储卷内已授权目录</span>
             </div>
           </div>
           <div class="card">
@@ -747,7 +747,7 @@ td.no-wrap{white-space:nowrap}
       <div class="dirlist" id="dirList"></div>
       <div class="notice hidden" id="dirDiag" style="margin-top:8px"></div>
       <div class="row" style="margin-top:12px">
-        <input type="text" class="grow mono" id="dirManual" placeholder="手动输入绝对路径，如 /vol1/1000/Music">
+        <input type="text" class="grow mono" id="dirManual" placeholder="存储卷内已授权的绝对路径，如 /vol1/1000/Music">
         <button class="btn" id="dirManualGo">前往</button>
       </div>
     </div>
@@ -1284,7 +1284,7 @@ async function openDirPicker(){
     if(dg.mode==='fnos' && !sh){
       box.classList.remove('hidden');
       const sm=(dg.shared&&dg.shared.msg)?('（'+dg.shared.msg+'）'):'';
-      box.innerHTML='未读取到飞牛授权目录。当前用户 UID：'+(dg.uid||'未取到')+'；共享接口 code='+(dg.shared?dg.shared.code:'?')+'，用户接口 code='+(dg.user?dg.user.code:'?')+'。请到 飞牛应用中心 → LenoMusic → 设置/权限 中授权目录，或在下方手动输入绝对路径。'+(dg.err?('<br>'+esc(dg.err)):'');
+      box.innerHTML='未读取到飞牛授权目录。当前用户 UID：'+(dg.uid||'未取到')+'；共享接口 code='+(dg.shared?dg.shared.code:'?')+'，用户接口 code='+(dg.user?dg.user.code:'?')+'。请到 飞牛应用中心 → LenoMusic → 设置/权限 中授权目录（授权后才能浏览或添加该目录）。'+(dg.err?('<br>'+esc(dg.err)):'');
     } else if(dg.mode==='docker'){
       box.classList.remove('hidden');
       box.innerHTML='Docker 模式只显示已挂载的卷（volumes）。要添加其他目录，请先在 docker-compose.yml 的 volumes 里挂载。';
@@ -1298,7 +1298,7 @@ async function dirBrowse(path){
   $('dirCur').textContent=dirState.path||'请选择起始位置';
   $('dirUp').disabled=!dirState.parent;
   const box=$('dirList');
-  if(!dirState.dirs.length){ box.innerHTML='<div class="empty">'+(dirState.path?'没有子目录':'未检测到已授权目录。请先在飞牛应用中心 → LenoMusic → 权限 / 设置 中授权目录，或在下方手动输入绝对路径')+'</div>'; return; }
+  if(!dirState.dirs.length){ box.innerHTML='<div class="empty">'+(dirState.path?'没有子目录':'未检测到已授权目录。请先在飞牛应用中心 → LenoMusic → 权限 / 设置 中授权目录')+'</div>'; return; }
   box.innerHTML=dirState.dirs.map(x=>`<button data-dir="${esc(x.path)}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#6B7280" stroke-width="2"><path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span class="mono">${esc(x.name)}</span></button>`).join('');
   box.querySelectorAll('button[data-dir]').forEach(b=>b.onclick=()=>dirBrowse(b.dataset.dir));
 }
