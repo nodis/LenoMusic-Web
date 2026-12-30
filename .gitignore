@@ -13,3 +13,10 @@ downloads/
 # fpk 构建产物（由 scripts/build-fpk.sh 生成）
 fnos/app/server/lenomusic-web
 fnos/app/server/public/
+
+# 开发者签名材料（绝不入库）
+*.key
+*.crt
+*.csr
+developer.*
+signing/

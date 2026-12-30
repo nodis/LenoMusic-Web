@@ -75,6 +75,7 @@ LenoMusic-Web/
 ├── dist/lenomusic-web-linux-x64   # 预编译 Linux x64 单文件二进制
 ├── fnos/               # 飞牛 fpk 项目（manifest / cmd / config / wizard / app / 图标）
 ├── Dockerfile, docker-compose.yml
+├── PRIVACY.md / TERMS.md  # 隐私政策 / 用户协议与免责声明
 ├── docs/               # 方案、部署、商店文案、法律声明
 └── .github/workflows/  # ghcr 镜像 / Release
 ```
@@ -89,6 +90,10 @@ LenoMusic-Web/
 - 文件：`GET /api/files`、`POST /api/files/delete`、`GET /api/file`
 - 设置：`GET /api/settings`、`POST /api/settings`、`GET /api/template/preview`
 
-## 许可
+## 许可与合规
 
 Apache-2.0（见 `LICENSE` 与 `NOTICE`）。本项目仅供个人学习与测试使用。
+
+- [隐私政策](./PRIVACY.md)
+- [用户协议与免责声明](./TERMS.md)
+- [法务说明与对外说辞](./docs/LEGAL.md)

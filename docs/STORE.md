@@ -53,6 +53,12 @@ LenoMusic无损音乐下载器（社区非官方飞牛 NAS 版，基于 cheng821
 - **数据位置**：所有数据保存在应用数据目录（配置、历史、口令哈希与下载音乐）；用户另行授权的目录以只读 / 可写配置由用户控制。
 - **权限说明**：以普通应用用户（`run-as: package`）运行，不申请 root；默认只访问应用数据目录；访问用户音乐目录需用户在应用设置中授权。
 
+## 隐私政策与用户协议
+
+- 隐私政策：https://github.com/nodis/LenoMusic-Web/blob/main/PRIVACY.md
+- 用户协议与免责声明：https://github.com/nodis/LenoMusic-Web/blob/main/TERMS.md
+- 支持与反馈：https://github.com/nodis/LenoMusic-Web/issues
+
 ## 更新说明（v0.2.5）
 
 - 整理改为幂等机制：可保存整理标准；默认只显示待整理项，已整理的不再重复列出；同曲副本提示到「重复歌曲」处理，模板冲突不再自动加序号（避免改坏文件名）；支持勾选 / 全选 / 忽略，只执行勾选项。

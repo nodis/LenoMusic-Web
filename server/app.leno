@@ -920,6 +920,14 @@ func build_app(): Dict {
         }
         gLastReqPath = path
         gLastReqAt = nowMs
+        // 统一网关鉴权：非 NAS 管理员拒绝（入口本身也设为仅管理员可见）
+        string isadmin = http.header(req, "x-trim-isadmin", "")
+        if isadmin.to_lower() == "false" {
+            if path.starts_with("/api/") {
+                return http.jsonStatus(403, {ok: false, error: "该应用仅限飞牛管理员使用"})
+            }
+            return http.status(403, "该应用仅限飞牛管理员使用")
+        }
         if path.starts_with("/api/") and not is_public_api(path) {
             if not auth.is_authed(req) {
                 return http.jsonStatus(401, {ok: false, error: "未登录或登录已过期", needLogin: true})
