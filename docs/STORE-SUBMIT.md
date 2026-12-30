@@ -150,3 +150,13 @@
 - 私钥：`/home/lingxi/workspace/signing/lenomusic-web-20261230/developer.key`（chmod 600，仅本机工作区）
 - CSR：`/home/lingxi/workspace/signing/lenomusic-web-20261230/developer.csr`
 - 交付用副本：`/home/lingxi/workspace/output/LenoMusic-Web-v0.2.5/signing/developer.csr`
+
+---
+
+## 九、签名包记录（2026-12-30）
+
+- 证书：开发者证书 ID `7228430243`，主体 `CN=fnOS Development: dev_6e93ac3f1e (7228430243)`，签发者 `fnOS App Center CA`，有效期 2026-12-30 ~ 2027-12-30，SHA256 `08:79:7F:24:80:BC:47:82:5B:7C:1F:E8:B5:B8:EB:12:18:E4:C2:3F:5D:B4:3B:C1:AD:3C:AD:87:CB:BE:30:52`
+- 私钥与证书已导入本机 fnpack（`fnpack cert status` 正常）
+- 签名包：`lenomusic-web_0.2.5_x86.fpk`（含 `META-INF/signature.json`、`META-INF/checksums.json`、`META-INF/developer.crt`）
+- 本地模拟飞牛环境验证：`cmd/main start/status/stop` 正常；网关 Socket `/` 管理员 200、非管理员 403；登录与 `/api/config` 正常
+- 包内核对：appname `lenomusic-web`、version `0.2.5`、platform `x86`、os_min_version `1.2.0`、maintainer/distributor `白起(nodis)`、checkport `true`
