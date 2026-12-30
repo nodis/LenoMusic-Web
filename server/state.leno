@@ -21,7 +21,7 @@ import "../core/import_list.leno" as il
 import "../core/match_score.leno" as ms
 import "../core/name_template.leno" as ntpl
 
-export const string APP_VERSION = "0.2.4"
+export const string APP_VERSION = "0.2.5"
 
 // 任务行下标
 export const int T_ID = 0

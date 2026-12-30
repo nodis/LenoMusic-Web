@@ -111,6 +111,11 @@ td.no-wrap{white-space:nowrap}
 .dirlist button:hover{background:#F3F4F6}
 .toast{position:fixed;top:14px;right:14px;background:#111827;color:#fff;border-radius:6px;padding:9px 14px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:200;max-width:420px}
 .toast.show{opacity:.95}
+.undotoast{position:fixed;top:14px;right:14px;background:#111827;color:#fff;border-radius:6px;padding:8px 10px;font-size:13px;z-index:210;display:none;align-items:center;gap:10px}
+.undotoast.show{display:flex}
+.dupgrid{background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.dupgrid h4{margin:0 0 6px;font-size:14px}
+
 .notice{background:#FEF3C7;border:1px solid #FDE68A;color:#92400E;border-radius:6px;padding:8px 12px;font-size:12px;margin-bottom:12px}
 .preview-box{background:#F9FAFB;border:1px dashed var(--line);border-radius:6px;padding:8px 10px;font-size:12px;color:#374151}
 .kv{display:grid;grid-template-columns:150px 1fr;gap:10px 12px;align-items:center}
@@ -338,6 +343,7 @@ td.no-wrap{white-space:nowrap}
           <button data-sub="health">体检与补全</button>
           <button data-sub="upgrade">音质升级</button>
           <button data-sub="organize">整理</button>
+          <button data-sub="dup">重复歌曲</button>
           <button data-sub="recycle">回收站</button>
         </div>
 
@@ -378,7 +384,7 @@ td.no-wrap{white-space:nowrap}
               <button class="btn sm" id="btnLibBatchComplete">补全所选缺失</button>
               <button class="btn sm" id="btnLibBatchUpgrade">检查音质升级</button>
               <button class="btn sm" id="btnLibBatchMeta">补全歌曲信息</button>
-              <button class="btn sm danger" id="btnLibDedupe">回收所选重复项</button>
+              <button class="btn sm danger" id="btnLibDedupe">迁移所选重复项（移到回收站）</button>
             </div>
           </div>
           <div class="tbl-wrap">
@@ -467,6 +473,12 @@ td.no-wrap{white-space:nowrap}
           <div class="card">
             <h3>整理与迁移</h3>
             <div class="kv">
+              <span class="muted">整理标准</span>
+              <div class="row">
+                <select id="orgStandard" title="保存过的整理标准"><option value="">（临时模板，不保存）</option></select>
+                <button class="btn sm" id="btnOrgStdSave">保存为标准…</button>
+                <button class="btn sm" id="btnOrgStdDel">删除标准</button>
+              </div>
               <span class="muted">目录模板</span>
               <div class="row">
                 <select id="orgPreset">
@@ -493,9 +505,23 @@ td.no-wrap{white-space:nowrap}
               <span></span>
               <div class="row">
                 <button class="btn primary" id="btnOrgPreview">预览变更</button>
-                <button class="btn" id="btnOrgApply" disabled>执行整理</button>
+                <button class="btn" id="btnOrgApply" disabled>执行勾选整理</button>
                 <button class="btn" id="btnOrgUndo">撤销上次整理</button>
-                <span class="muted" id="orgInfo">先预览，确认后再执行</span>
+                <label class="ck"><input type="checkbox" id="orgShowAll"> 显示已整理 / 副本 / 冲突 / 已忽略（换新模板时全量查看）</label>
+              </div>
+              <div class="row" id="orgSelBar" style="margin-top:4px">
+                <select id="orgStatusFilter">
+                  <option value="todo">待整理</option>
+                  <option value="done">已整理</option>
+                  <option value="copy">副本（重复歌曲）</option>
+                  <option value="conflict">模板冲突</option>
+                  <option value="ignored">已忽略</option>
+                  <option value="all">全部</option>
+                </select>
+                <button class="btn sm" id="btnOrgCheckTodo">勾选全部待整理</button>
+                <button class="btn sm" id="btnOrgUncheck">清空勾选</button>
+                <span class="badge ok" id="orgSelCount">已选 0</span>
+                <span class="muted" id="orgInfo">先预览，确认后再执行；已整理的文件不会重复列出，执行只处理勾选的待整理项</span>
               </div>
               <div class="row hidden" id="orgProgressRow" style="margin-top:10px">
                 <span class="muted" id="orgProgressTxt"></span>
@@ -505,10 +531,34 @@ td.no-wrap{white-space:nowrap}
           </div>
           <div class="tbl-wrap">
             <table>
-              <thead><tr><th>原路径</th><th>新路径</th><th>状态</th></tr></thead>
-              <tbody id="orgBody"><tr><td colspan="3" class="empty">点「预览变更」查看整理结果</td></tr></tbody>
+              <thead><tr><th style="width:32px"><input type="checkbox" id="orgCheckAll" title="全选当前显示的待整理项"></th><th>原路径</th><th>新路径</th><th>状态 / 说明</th><th>操作</th></tr></thead>
+              <tbody id="orgBody"><tr><td colspan="5" class="empty">点「预览变更」查看整理结果</td></tr></tbody>
             </table>
           </div>
+        </div>
+
+        <div id="lib-dup" class="hidden">
+          <div class="card">
+            <h3>重复歌曲检测</h3>
+            <div class="row">
+              <button class="btn primary" id="btnDupRun">开始检测</button>
+              <select id="dupKind">
+                <option value="all">全部重复</option>
+                <option value="exact">完全重复（文件内容相同）</option>
+                <option value="similar">疑似重复（歌名歌手一致，音质/文件名不同）</option>
+              </select>
+              <button class="btn sm" id="btnDupRefresh">刷新</button>
+              <button class="btn sm" id="btnDupIgnBox">已忽略分组</button>
+              <span class="muted" id="dupInfo">纯本地检测，不会改动文件；完全重复按「文件大小 + 头尾指纹」比对，疑似重复按歌名核心词/歌手/版本/时长（差≤5 秒）判断</span>
+            </div>
+            <div class="row hidden" id="dupProgressRow" style="margin-top:10px">
+              <span class="muted" id="dupProgressTxt"></span>
+              <span class="bar" style="width:220px"><i id="dupBar" style="width:0"></i></span>
+            </div>
+            <div class="muted" style="margin-top:8px">建议保留项默认按「音质 → 大小 → 时长 → 目录层级 → 下载历史 → 文件名规范」排序，可改选；执行会把其余文件移到回收站（可还原），并可先把歌词/封面合并到保留项。</div>
+            <div id="dupIgnBox" class="hidden" style="margin-top:10px"></div>
+          </div>
+          <div id="dupGroups"></div>
         </div>
 
         <div id="lib-recycle" class="hidden">
@@ -516,15 +566,10 @@ td.no-wrap{white-space:nowrap}
             <div class="row">
               <button class="btn" id="btnRecRefresh">刷新</button>
               <button class="btn danger" id="btnRecEmpty">清空回收站</button>
-              <span class="muted" id="recInfo">回收站保留在根目录 .recycle 下（含 .nomedia，媒体库不会刮削）</span>
+              <span class="muted" id="recInfo">回收站保留在根目录 .recycle 下（含 .nomedia，媒体库不会刮削）；按来源分组，可还原或永久删除</span>
             </div>
           </div>
-          <div class="tbl-wrap">
-            <table>
-              <thead><tr><th>文件</th><th class="hide-m">大小</th><th>操作</th></tr></thead>
-              <tbody id="recBody"><tr><td colspan="3" class="empty">回收站为空</td></tr></tbody>
-            </table>
-          </div>
+          <div id="recGroups"><div class="card muted">回收站为空</div></div>
         </div>
       </section>
 
@@ -635,6 +680,15 @@ td.no-wrap{white-space:nowrap}
               <span></span><span class="muted">歌词来源：优先沿用已有内嵌；缺失时查 LRCLIB。封面：iTunes 搜索。</span>
             </div>
           </div>
+          <div class="card">
+            <h3>已忽略的体检问题</h3>
+            <div class="row">
+              <button class="btn sm" id="btnIgnRefresh">刷新</button>
+              <button class="btn sm danger" id="btnIgnClear">全部恢复</button>
+              <span class="muted" id="ignInfo">忽略的歌曲问题会从体检结果里隐藏，可在这里恢复</span>
+            </div>
+            <div id="ignList" style="margin-top:8px" class="muted">加载中…</div>
+          </div>
         </div>
 
         <div id="set-security" class="hidden">
@@ -664,6 +718,15 @@ td.no-wrap{white-space:nowrap}
               <span class="muted">开源仓库</span><span><a href="https://github.com/nodis/LenoMusic-Web" target="_blank" rel="noopener">github.com/nodis/LenoMusic-Web</a></span>
               <span class="muted">致谢</span><span>LenoMusic（cheng8214）、Deen 音乐下载器（chongya369）、LRCGET / LRCLIB、beets、Navidrome、Yubal、musicdl 等开源项目与作者。</span>
             </div>
+          </div>
+          <div class="card">
+            <h3>运行日志</h3>
+            <div class="row">
+              <button class="btn sm" id="btnLogLoad">查看最近 200 行</button>
+              <button class="btn sm" id="btnLogDl">下载日志</button>
+              <span class="muted" id="logInfo">用于排查启动失败 / 闪退 / 慢接口</span>
+            </div>
+            <pre id="logBox" class="mono" style="display:none;max-height:320px;overflow:auto;background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:10px;font-size:12px;white-space:pre-wrap;margin-top:8px"></pre>
           </div>
         </div>
       </section>
@@ -710,6 +773,13 @@ td.no-wrap{white-space:nowrap}
   </div>
 </div>
 
+<div class="mask hidden" id="issueModal">
+  <div class="modal" style="max-width:560px">
+    <header><span id="issueTitle">体检问题</span><button class="btn sm" id="issueClose">关闭</button></header>
+    <div class="body" id="issueBody"></div>
+  </div>
+</div>
+<div class="undotoast" id="undoToast"><span id="undoText"></span><button class="btn sm" id="undoBtn">撤销</button></div>
 <div class="audio-bar hidden" id="audioBar">
   <span class="muted" id="audioName" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
   <audio id="player" controls></audio>
@@ -789,14 +859,14 @@ document.querySelectorAll('.tabs').forEach(tb=>{
       tb.querySelectorAll('button').forEach(x=>x.classList.remove('active'));
       b.classList.add('active');
       const prefix = tb.dataset.tabs;
-      const map = {discover:['search','import'], download:['queue','history'], library:['tracks','health','upgrade','organize','recycle'], settings:['download','naming','import','library','security','about']};
+      const map = {discover:['search','import'], download:['queue','history'], library:['tracks','health','upgrade','organize','dup','recycle'], settings:['download','naming','import','library','security','about']};
       const pre = {discover:'dis-', download:'dl-', library:'lib-', settings:'set-'}[prefix];
       map[prefix].forEach(s=>{ const el=$(pre+s); if(el) el.classList.add('hidden'); });
       const el=$(pre+b.dataset.sub); if(el) el.classList.remove('hidden');
       if(prefix==='download' && b.dataset.sub==='history') loadHistory();
       if(prefix==='discover' && b.dataset.sub==='import') loadImportsList();
       if(prefix==='library') onLibSub(b.dataset.sub);
-      if(prefix==='settings' && b.dataset.sub==='library') renderRoots();
+      if(prefix==='settings' && b.dataset.sub==='library'){ renderRoots(); loadIgnores(); }
     };
   });
 });
@@ -815,8 +885,9 @@ async function onLibSub(sub){
     const busy=await checkHealthOnEnter();
     if(!busy){ if(!S.healthSongs.length) runHealth(); else checkCompOnEnter(); }
   }
+  if(sub==='dup') dupEnter();
   if(sub==='recycle') loadRecycle();
-  if(sub==='organize') refreshTplPreview();
+  if(sub==='organize'){ refreshTplPreview(); loadOrgStandards(); }
   if(sub==='upgrade'){ if(!upgRows.length) $('upgInfo').textContent='优先检查曲目页勾选的歌；没勾选则检查当前筛选里低音质（< 无损）的曲目。点「检查音质升级」开始'; }
 }
 
@@ -1340,12 +1411,15 @@ function renderLib(){
     const dup=r.key&&keyCnt[r.key]>1;
     const h=hmap[r.path];
     let st=dup?(r.keep?'<span class="badge ok">重复组 · 保留</span>':'<span class="badge warn">重复组 · 可回收</span>'):'<span class="badge gray">正常</span>';
-    if(h&&h.issues&&h.issues.length){ st+=' <span class="badge warn">'+h.issues.length+' 个问题</span>'; }
+    if(h&&h.issues&&h.issues.length){
+      const issTxt=h.issues.map(x=>'['+(CATNAME[x.cat]||x.cat)+'] '+x.issue+(x.detail?('：'+x.detail):'')).join('\n');
+      st+=' <span class="badge warn" data-issues="'+i+'" style="cursor:pointer;text-decoration:underline dotted" title="'+esc(issTxt)+'">'+h.issues.length+' 个问题</span>';
+    }
     return `<tr><td><input type="checkbox" data-lib="${i}" ${S.libSel.has(r.path)?'checked':''}></td>
       <td class="title-cell"><span class="cover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></span> ${esc(r.title)} - ${esc(r.artist)}</td>
       <td class="title-cell hide-m" title="${esc(r.name)}">${esc(r.name)}</td><td><span class="badge ${libQualityClass(r.rank)}">${esc(r.quality)}</span></td>
       <td class="hide-m">${esc(r.sizetext)}</td><td class="hide-m">${r.duration||'—'}</td><td>${st}</td>
-      <td class="no-wrap"><button class="btn sm" data-play="${i}">播放</button> <button class="btn sm" data-meta1="${i}">补信息</button> <button class="btn sm danger" data-fdel="${i}">回收</button></td></tr>`;
+      <td class="no-wrap"><button class="btn sm" data-play="${i}">播放</button> <button class="btn sm" data-meta1="${i}">补信息</button> <button class="btn sm danger" data-fdel="${i}">移至回收站</button></td></tr>`;
   }).join('') + (more>0 ? `<tr><td colspan="8" class="empty"><button class="btn sm" id="btnLibMore">显示更多（还有 ${more} 首，当前显示 ${shown.length} / ${rows.length}）</button></td></tr>` : '');
   if(more>0){ const mb=$('btnLibMore'); mb.onclick=()=>{ S.libShow += 200; renderLib(); }; }
   tb.querySelectorAll('input[data-lib]').forEach(c=>c.onchange=()=>{ const r=S.libRows[+c.dataset.lib]; if(c.checked) S.libSel.add(r.path); else S.libSel.delete(r.path); updateLibBatch(); const all=$('libCheckAll'); all.checked = S.libFiltered.length>0 && S.libFiltered.every(x=>S.libSel.has(x.path)); });
@@ -1353,11 +1427,21 @@ function renderLib(){
   tb.querySelectorAll('button[data-meta1]').forEach(b=>b.onclick=()=>metaOpen([S.libRows[+b.dataset.meta1].path]));
   tb.querySelectorAll('button[data-fdel]').forEach(b=>b.onclick=async()=>{
     const r=S.libRows[+b.dataset.fdel];
-    if(!confirm('把「'+r.title+'」移到回收站？（.recycle/日期/，可还原）')) return;
+    if(!confirm('把「'+r.title+'」移到回收站？\n可在「回收站」还原，不会立即删除。')) return;
     const d=await post('/api/files/delete',{path:r.path});
     if(!d.ok){ toast(d.error||'操作失败'); return; }
-    toast('已移到回收站'); libScan();
+    const root=$('libRoot').value;
+    const mt=String(d.movedTo||''); const ix=mt.indexOf('/.recycle/');
+    const rel=ix>=0?mt.slice(ix+10):'';
+    showUndo('已移到回收站', async()=>{
+      if(!rel){ toast('已移到回收站（撤销需到回收站还原）'); return; }
+      const u=await post('/api/recycle/restore',{root, rel});
+      toast(u.ok?'已还原':'还原失败：'+(u.error||''));
+      libScan();
+    });
+    libScan();
   });
+  tb.querySelectorAll('span[data-issues]').forEach(el=>el.onclick=()=>openIssues(S.libRows[+el.dataset.issues]));
   const all=$('libCheckAll');
   all.checked = S.libFiltered.length>0 && S.libFiltered.every(x=>S.libSel.has(x.path));
   all.indeterminate = !all.checked && S.libFiltered.some(x=>S.libSel.has(x.path));
@@ -1694,13 +1778,57 @@ async function pollUpg(){
 }
 
 // ===== 整理 =====
+let orgRows=[];
+let orgTimer=null;
+let orgSel=new Set();
+let orgStandards=[];
+let orgCounts={done:0,todo:0,copy:0,conflict:0,ignored:0};
+
 async function refreshTplPreview(){
   const p=$('orgPathTpl').value, n=$('orgNameTpl').value;
   const d=await api('/api/template/preview?pathTpl='+encodeURIComponent(p)+'&nameTpl='+encodeURIComponent(n));
   $('orgPreview').textContent=d.ok?((d.dir?d.dir+'/':'')+d.filename):(d.error||'—');
 }
-let orgRows=[];
-let orgTimer=null;
+async function loadOrgStandards(){
+  const d=await api('/api/organize/standards');
+  if(!d.ok) return;
+  orgStandards=d.standards||[];
+  const sel=$('orgStandard');
+  if(!sel) return;
+  sel.innerHTML='<option value="">（临时模板，不保存）</option>'+orgStandards.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}（${esc(x.pathTpl||'平铺')} / ${esc(x.nameTpl||'原文件名')}）</option>`).join('');
+  sel.value = orgStandards.some(x=>x.id===(d.current||'')) ? d.current : '';
+}
+function orgApplyStandard(id){
+  const st=orgStandards.find(x=>x.id===id);
+  if(!st) return;
+  $('orgPathTpl').value=st.pathTpl||''; $('orgNameTpl').value=st.nameTpl||'';
+  $('orgOnlyHist').checked=!!st.onlyHistory;
+  syncPresetFromInput('orgPreset','orgPathTpl');
+  refreshTplPreview();
+}
+function orgCurrentStandard(){
+  const id=$('orgStandard').value;
+  const st=orgStandards.find(x=>x.id===id);
+  return st?(st.name||''):'';
+}
+async function orgSaveStandard(){
+  const name=prompt('保存为整理标准，名称：', ($('orgPathTpl').value||'平铺')+' / '+($('orgNameTpl').value||'原文件名'));
+  if(name===null) return;
+  const d=await post('/api/organize/standards/save',{name:name.trim(), pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked});
+  if(!d.ok){ toast(d.error||'保存失败'); return; }
+  toast(d.updated?'已更新同名标准':'已保存标准');
+  await loadOrgStandards();
+  $('orgStandard').value=d.id||'';
+}
+async function orgDeleteStandard(){
+  const id=$('orgStandard').value;
+  if(!id){ toast('先选择一个已保存的标准'); return; }
+  if(!confirm('删除该整理标准？（不影响已整理的文件）')) return;
+  const d=await post('/api/organize/standards/delete',{id});
+  if(!d.ok){ toast(d.error||'删除失败'); return; }
+  await loadOrgStandards();
+  toast('已删除标准');
+}
 async function orgPreview(){
   const root=$('libRoot').value; if(!root){ toast('请先添加根目录'); return; }
   if(orgTimer) return;
@@ -1708,7 +1836,7 @@ async function orgPreview(){
   $('orgProgressRow').classList.remove('hidden');
   $('orgBar').style.width='0';
   $('orgProgressTxt').textContent='正在准备预览…';
-  const d=await post('/api/organize/preview',{root, pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked});
+  const d=await post('/api/organize/preview',{root, pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked, standard:orgCurrentStandard()});
   if(!d.ok){ $('btnOrgPreview').disabled=false; $('orgProgressRow').classList.add('hidden'); toast(d.error||'预览失败'); $('orgInfo').textContent=d.error||'预览失败'; return; }
   $('orgProgressTxt').textContent='预览中 0 / '+d.total+'…';
   orgTimer=setInterval(pollOrgPreview, 500);
@@ -1729,26 +1857,80 @@ async function pollOrgPreview(){
   if(s.error){ toast(s.error); $('orgInfo').textContent=s.error; return; }
   if(s.mode!=='preview'){ return; }
   orgRows=(s.rows||[]);
-  $('orgInfo').textContent='将移动 '+s.changes+' 个文件'+(s.conflicts?('，其中 '+s.conflicts+' 个目标已存在（执行时会自动加序号 (2) 避免覆盖）'):'');
-  $('btnOrgApply').disabled=!orgRows.length;
+  orgCounts=s.counts||{done:0,todo:0,copy:0,conflict:0,ignored:0};
+  orgSel=new Set();
+  renderOrg();
+  toast('预览完成：待整理 '+orgCounts.todo+' 首，已整理 '+orgCounts.done+' 首，副本 '+orgCounts.copy+' 首，模板冲突 '+orgCounts.conflict+' 首');
+}
+const ORGST={todo:['待整理','warn'],done:['已整理','ok'],copy:['副本（重复歌曲）','warn'],conflict:['模板冲突','bad'],ignored:['已忽略','gray']};
+function orgFilteredRows(){
+  if($('orgShowAll').checked) return orgRows;
+  const f=$('orgStatusFilter').value||'todo';
+  if(f==='all') return orgRows;
+  return orgRows.filter(r=>r.status===f);
+}
+function renderOrg(){
+  const c=orgCounts;
+  $('orgInfo').textContent='共 '+orgRows.length+' 首：待整理 '+c.todo+' · 已整理 '+c.done+' · 副本 '+c.copy+' · 模板冲突 '+c.conflict+' · 已忽略 '+c.ignored;
+  const rows=orgFilteredRows();
   const tb=$('orgBody');
-  if(!orgRows.length){ tb.innerHTML='<tr><td colspan="3" class="empty">没有需要移动的文件</td></tr>'; return; }
-  const shown=orgRows.slice(0,300);
-  tb.innerHTML=shown.map(r=>`<tr><td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
-    <td class="title-cell mono" title="${esc(r.to)}">${esc(r.to)}</td>
-    <td>${r.conflict?'<span class="badge warn">目标已存在（将加序号）</span>':(r.inHistory?'<span class="badge ok">有下载历史</span>':'<span class="badge gray">本地存量</span>')}</td></tr>`).join('')
-    + (orgRows.length>shown.length?`<tr><td colspan="3" class="empty">仅显示前 ${shown.length} 项（共 ${orgRows.length} 项）</td></tr>`:'');
+  if(!orgRows.length){ tb.innerHTML='<tr><td colspan="5" class="empty">没有符合条件的文件（当前模板下没有可整理项）</td></tr>'; updateOrgSel(); return; }
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="5" class="empty">该状态下没有项目，可勾选「显示已整理…」或切换状态下拉</td></tr>'; updateOrgSel(); return; }
+  const shown=rows.slice(0,300);
+  tb.innerHTML=shown.map(r=>{
+    const stt=r.status||'todo';
+    const meta=ORGST[stt]||[stt,'gray'];
+    const chk=stt==='todo'?`<input type="checkbox" data-orgc="${esc(r.from)}" ${orgSel.has(r.from)?'checked':''}>`:'';
+    const ignBtn=(stt!=='done')?`<button class="btn sm" data-orgign="${esc(r.from)}|${esc(r.to||'')}|${stt==='ignored'?'remove':'add'}">${stt==='ignored'?'取消忽略':'忽略此项'}</button>`:'';
+    return `<tr><td>${chk}</td>
+      <td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
+      <td class="title-cell mono" title="${esc(r.to||'')}">${esc(r.to||'')}</td>
+      <td><span class="badge ${meta[1]}">${meta[0]}</span> <span class="muted">${esc(r.note||'')}</span></td>
+      <td class="no-wrap">${ignBtn}</td></tr>`;
+  }).join('') + (rows.length>shown.length?`<tr><td colspan="5" class="empty">仅显示前 ${shown.length} 项（共 ${rows.length} 项）</td></tr>`:'');
+  tb.querySelectorAll('input[data-orgc]').forEach(cb=>cb.onchange=()=>{ if(cb.checked) orgSel.add(cb.dataset.orgc); else orgSel.delete(cb.dataset.orgc); updateOrgSel(); });
+  tb.querySelectorAll('button[data-orgign]').forEach(b=>b.onclick=async()=>{
+    const parts=b.dataset.orgign.split('|'); const path=parts[0], target=parts[1], action=parts[2];
+    const d=await post('/api/organize/ignore',{action, path, target});
+    if(!d.ok){ toast(d.error||'操作失败'); return; }
+    const row=orgRows.find(x=>x.from===path);
+    if(row){ row.status=(action==='add'?'ignored':'todo'); row.note=(action==='add'?'已忽略':'可整理'); }
+    if(action==='add'){
+      orgSel.delete(path);
+      orgCounts.ignored=(orgCounts.ignored||0)+1; orgCounts.todo=Math.max(0,(orgCounts.todo||0)-1);
+      toast('已忽略此项');
+    } else {
+      orgCounts.ignored=Math.max(0,(orgCounts.ignored||0)-1); orgCounts.todo=(orgCounts.todo||0)+1;
+      toast('已取消忽略（可重新预览确认状态）');
+    }
+    renderOrg();
+  });
+  updateOrgSel();
+}
+function updateOrgSel(){
+  const n=orgSel.size;
+  $('orgSelCount').textContent='已选 '+n;
+  const has=Array.from(orgSel).some(p=>orgRows.some(r=>r.from===p&&r.status==='todo'));
+  $('btnOrgApply').disabled=!has;
+  const rows=orgFilteredRows().filter(r=>r.status==='todo');
+  const ca=$('orgCheckAll');
+  if(ca){ ca.checked=rows.length>0&&rows.every(r=>orgSel.has(r.from)); ca.indeterminate=!ca.checked&&rows.some(r=>orgSel.has(r.from)); }
+}
+function orgCheckTodo(){
+  orgFilteredRows().filter(r=>r.status==='todo').forEach(r=>orgSel.add(r.from));
+  renderOrg();
 }
 async function orgApply(){
-  if(!orgRows.length){ toast('先预览'); return; }
+  const sel=Array.from(orgSel).filter(p=>orgRows.some(r=>r.from===p&&r.status==='todo'));
+  if(!sel.length){ toast('请先勾选要整理的待整理项'); return; }
   if(orgTimer) return;
-  if(!confirm('将移动 '+orgRows.length+' 个文件到模板目录（可撤销），继续？')) return;
+  if(!confirm('将移动 '+sel.length+' 个待整理文件到模板目录（可在整理记录里撤销），继续？')) return;
   const root=$('libRoot').value;
   $('btnOrgApply').disabled=true; $('btnOrgPreview').disabled=true;
   $('orgProgressRow').classList.remove('hidden');
   $('orgBar').style.width='0';
   $('orgProgressTxt').textContent='正在启动整理…';
-  const d=await post('/api/organize/apply',{root, pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked});
+  const d=await post('/api/organize/apply',{root, pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked, paths:sel, standard:orgCurrentStandard()});
   if(!d.ok){ $('btnOrgApply').disabled=false; $('btnOrgPreview').disabled=false; $('orgProgressRow').classList.add('hidden'); toast(d.error||'整理失败'); return; }
   orgTimer=setInterval(pollOrgApply, 500);
   pollOrgApply();
@@ -1770,14 +1952,14 @@ async function pollOrgApply(){
   const res=s.results||[];
   $('orgInfo').textContent='整理完成：成功 '+s.moved+' 个，失败 '+s.failed+' 个';
   const tb=$('orgBody');
-  if(!res.length){ tb.innerHTML='<tr><td colspan="3" class="empty">没有需要移动的文件</td></tr>'; }
+  if(!res.length){ tb.innerHTML='<tr><td colspan="5" class="empty">没有需要移动的文件</td></tr>'; }
   else {
-    tb.innerHTML=res.map(r=>`<tr><td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
+    tb.innerHTML=res.map(r=>`<tr><td></td><td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
       <td class="title-cell mono" title="${esc(r.to)}">${esc(r.to)}</td>
-      <td>${r.ok?'<span class="badge ok">已移动</span>':'<span class="badge bad">失败：'+esc(r.msg||'')+'</span>'}</td></tr>`).join('');
+      <td>${r.ok?'<span class="badge ok">已移动</span>':'<span class="badge bad">未移动：'+esc(r.msg||'')+'</span>'}</td><td></td></tr>`).join('');
   }
   toast('整理完成：成功 '+s.moved+' 个'+(s.failed?('，失败 '+s.failed+' 个（原因见列表）'):''));
-  orgRows=[]; $('btnOrgApply').disabled=true;
+  orgRows=[]; orgSel=new Set(); $('btnOrgApply').disabled=true;
   libScan();
 }
 async function orgUndo(){
@@ -1787,28 +1969,260 @@ async function orgUndo(){
   libScan();
 }
 
+// ===== 重复歌曲 =====
+let dupExact=[], dupSimilar=[], dupTimer=null, dupStageDone=false, dupSel={};
+function initDupSel(){
+  dupSel={};
+  const all=(dupExact||[]).concat(dupSimilar||[]);
+  all.forEach(g=>{
+    const chk=new Set();
+    (g.files||[]).forEach(f=>{ if(f.path!==g.keep) chk.add(f.path); });
+    dupSel[g.id]={keep:g.keep, check:chk};
+  });
+}
+async function dupEnter(){
+  if(!dupStageDone){ $('dupInfo').textContent='点「开始检测」扫描当前根目录的重复歌曲（纯本地，不改动文件）'; $('dupGroups').innerHTML=''; return; }
+  dupRender();
+}
+async function dupRun(){
+  const root=$('libRoot').value; if(!root){ toast('请先添加根目录'); return; }
+  if(dupTimer) return;
+  $('btnDupRun').disabled=true;
+  $('dupProgressRow').classList.remove('hidden'); $('dupBar').style.width='0';
+  $('dupProgressTxt').textContent='正在准备…';
+  const d=await post('/api/dup/start',{root});
+  if(!d.ok){ $('btnDupRun').disabled=false; $('dupProgressRow').classList.add('hidden'); toast(d.error||'启动失败'); return; }
+  dupTimer=setInterval(pollDup, 600); pollDup();
+}
+async function pollDup(){
+  const s=await api('/api/dup/status');
+  if(!s.ok) return;
+  if(s.active){
+    const pct=s.total?Math.round(s.done*100/s.total):0;
+    $('dupBar').style.width=pct+'%';
+    const stg=s.stage==='fp'?'比对文件指纹':(s.stage==='group'?'生成分组':'读取曲目');
+    $('dupProgressTxt').textContent=stg+' '+s.done+' / '+s.total+'…（后台进行，可离开本页）';
+    return;
+  }
+  if(dupTimer){ clearInterval(dupTimer); dupTimer=null; }
+  $('btnDupRun').disabled=false; $('dupProgressRow').classList.add('hidden');
+  if(s.error){ toast(s.error); return; }
+  dupExact=s.exact||[]; dupSimilar=s.similar||[]; dupStageDone=true;
+  initDupSel();
+  $('dupInfo').textContent='检测完成：完全重复 '+dupExact.length+' 组（'+s.exactFiles+' 个文件）、疑似重复 '+dupSimilar.length+' 组（'+s.similarFiles+' 个文件）'+(s.ignored?('，已忽略 '+s.ignored+' 组'):'');
+  dupRender();
+}
+function dupAllGroups(){
+  return (dupExact||[]).concat(dupSimilar||[]);
+}
+function dupRender(){
+  const kind=$('dupKind').value||'all';
+  const groups=dupAllGroups().filter(g=>kind==='all'||g.kind===kind);
+  const box=$('dupGroups');
+  if(!dupStageDone){ box.innerHTML=''; return; }
+  if(!groups.length){ box.innerHTML='<div class="card muted">没有检测到重复歌曲（可在上方切换类型查看，或点「开始检测」重新扫描）</div>'; return; }
+  box.innerHTML=groups.map(g=>{
+    const sel=dupSel[g.id]||{keep:g.keep, check:new Set()};
+    const files=g.files||[];
+    const rows=files.map(f=>{
+      const isKeep=sel.keep===f.path;
+      const isChk=sel.check.has(f.path);
+      return `<tr>
+        <td><input type="radio" name="dupk_${esc(g.id)}" data-dupkeep="${esc(g.id)}" data-path="${esc(f.path)}" ${isKeep?'checked':''} title="保留这个文件"></td>
+        <td><input type="checkbox" data-dupchk="${esc(g.id)}" data-path="${esc(f.path)}" ${isChk?'checked':''} ${isKeep?'disabled':''} title="要移到回收站"></td>
+        <td class="title-cell mono" style="word-break:break-all">${esc(f.path)}</td>
+        <td><span class="badge ${libQualityClass(f.rank)}">${esc(f.quality)}</span></td>
+        <td>${esc(f.sizeText)}</td><td>${esc(f.durText||'—')}</td>
+        <td>${f.inHistory?'<span class="badge ok">有下载历史</span> ':''}${isKeep?'<span class="badge ok">建议保留</span>':'<span class="badge gray">可回收</span>'}</td>
+        <td><button class="btn sm" data-dupplay="${esc(f.path)}">试听</button></td>
+      </tr>`;
+    }).join('');
+    return `<div class="dupgrid" data-gid="${esc(g.id)}">
+      <h4>${esc(g.title||'（未知歌名）')} - ${esc(g.artist||'')} <span class="badge ${g.kind==='exact'?'warn':'gray'}">${g.kind==='exact'?'完全重复':'疑似重复'}</span> <span class="muted">${g.count} 个文件 · ${esc(g.note||'')}</span></h4>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:28px" title="保留哪个">保留</th><th style="width:28px">回收</th><th>文件路径</th><th>音质</th><th>大小</th><th>时长</th><th>标记</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn sm primary" data-dupmerge="${esc(g.id)}">合并歌词/封面到保留项并回收其余</button>
+        <button class="btn sm danger" data-duprec="${esc(g.id)}">仅回收勾选项</button>
+        <button class="btn sm" data-dupign="${esc(g.id)}">忽略本组</button>
+      </div>
+    </div>`;
+  }).join('');
+  bindDup();
+}
+function bindDup(){
+  const root=$('libRoot').value;
+  document.querySelectorAll('input[data-dupkeep]').forEach(r=>r.onchange=()=>{
+    const gid=r.dataset.dupkeep, path=r.dataset.path;
+    const g=dupAllGroups().find(x=>x.id===gid); if(!g) return;
+    const sel=dupSel[gid]||{keep:g.keep, check:new Set()};
+    sel.keep=path; sel.check=new Set();
+    (g.files||[]).forEach(f=>{ if(f.path!==path) sel.check.add(f.path); });
+    dupSel[gid]=sel; dupRender();
+  });
+  document.querySelectorAll('input[data-dupchk]').forEach(c=>c.onchange=()=>{
+    const gid=c.dataset.dupchk, path=c.dataset.path;
+    const sel=dupSel[gid]; if(!sel) return;
+    if(c.checked) sel.check.add(path); else sel.check.delete(path);
+  });
+  document.querySelectorAll('button[data-dupplay]').forEach(b=>b.onclick=()=>{
+    $('audioBar').classList.remove('hidden'); $('audioName').textContent='试听本地文件';
+    $('player').src=U('/api/file?path='+encodeURIComponent(b.dataset.dupplay)); $('player').play().catch(()=>{});
+  });
+  document.querySelectorAll('button[data-duprec]').forEach(b=>b.onclick=async()=>{
+    const gid=b.dataset.duprec; const g=dupAllGroups().find(x=>x.id===gid); if(!g) return;
+    const sel=dupSel[gid]||{keep:g.keep, check:new Set()};
+    const paths=Array.from(sel.check).filter(p=>p!==sel.keep);
+    if(!paths.length){ toast('没有要回收的文件（勾选要回收的项）'); return; }
+    if(!confirm('将把 '+paths.length+' 个文件移到回收站（可在回收站还原），保留：\n'+sel.keep+'\n继续？')) return;
+    const d=await post('/api/dup/recycle',{root, paths});
+    if(!d.ok){ toast(d.error||'操作失败'); return; }
+    toast('已移到回收站 '+d.recycled+' 个文件（可在回收站还原）');
+    dupExact=dupExact.filter(x=>x.id!==gid); dupSimilar=dupSimilar.filter(x=>x.id!==gid);
+    dupRender();
+  });
+  document.querySelectorAll('button[data-dupmerge]').forEach(b=>b.onclick=async()=>{
+    const gid=b.dataset.dupmerge; const g=dupAllGroups().find(x=>x.id===gid); if(!g) return;
+    const sel=dupSel[gid]||{keep:g.keep, check:new Set()};
+    const others=Array.from(sel.check).filter(p=>p!==sel.keep);
+    if(!others.length){ toast('没有要回收的文件（勾选要回收的项）'); return; }
+    if(!confirm('先检查并合并保留项缺失的歌词/封面，再把 '+others.length+' 个文件移到回收站？\n保留：'+sel.keep)) return;
+    const d=await post('/api/dup/merge',{root, keep:sel.keep, others});
+    if(!d.ok){ toast(d.error||'操作失败'); return; }
+    toast('已合并 '+d.mergedSidecars+' 个旁车文件，回收 '+d.recycled+' 个文件');
+    dupExact=dupExact.filter(x=>x.id!==gid); dupSimilar=dupSimilar.filter(x=>x.id!==gid);
+    dupRender();
+  });
+  document.querySelectorAll('button[data-dupign]').forEach(b=>b.onclick=async()=>{
+    const gid=b.dataset.dupign;
+    const d=await post('/api/dup/ignore',{action:'add', id:gid});
+    if(!d.ok){ toast(d.error||'操作失败'); return; }
+    dupExact=dupExact.filter(x=>x.id!==gid); dupSimilar=dupSimilar.filter(x=>x.id!==gid);
+    toast('已忽略本组（可在「已忽略分组」恢复）');
+    dupRender();
+  });
+}
+async function dupToggleIgnBox(){
+  const box=$('dupIgnBox');
+  if(!box.classList.contains('hidden')){ box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.innerHTML='<span class="muted">加载中…</span>';
+  const d=await api('/api/dup/ignores');
+  if(!d.ok){ box.innerHTML='<span class="muted">读取失败</span>'; return; }
+  const items=d.items||[];
+  if(!items.length){ box.innerHTML='<span class="muted">没有被忽略的重复分组</span>'; return; }
+  box.innerHTML='<div class="muted" style="margin-bottom:6px">已忽略的重复分组（恢复后需要重新「开始检测」才会再次出现）：</div>'+
+    items.map(id=>`<div class="row" style="margin-bottom:4px"><span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis">${esc(id)}</span><button class="btn sm" data-dupignrm="${esc(id)}">恢复</button></div>`).join('');
+  box.querySelectorAll('button[data-dupignrm]').forEach(b=>b.onclick=async()=>{
+    const id=b.dataset.dupignrm;
+    const r=await post('/api/dup/ignore',{action:'remove', id});
+    toast(r.ok?'已恢复（重新检测后出现）':'操作失败');
+    dupToggleIgnBox(); dupToggleIgnBox();
+  });
+}
+
 // ===== 回收站 =====
+const RECSRC={manual:'手动回收',dup:'重复歌曲清理',upgrade:'音质升级备份',embed:'内嵌备份'};
 async function loadRecycle(){
   const root=$('libRoot').value; if(!root) return;
   const d=await api('/api/recycle?root='+encodeURIComponent(root));
   if(!d.ok){ $('recInfo').textContent=d.error||'读取失败'; return; }
   const fs=d.files||[];
-  $('recInfo').textContent='回收站共 '+fs.length+' 个文件（.recycle 为媒体库忽略目录）';
-  const tb=$('recBody');
-  if(!fs.length){ tb.innerHTML='<tr><td colspan="3" class="empty">回收站为空</td></tr>'; return; }
-  tb.innerHTML=fs.map(f=>`<tr><td class="mono" style="word-break:break-all">${esc(f.rel)}</td><td class="hide-m">${esc(f.sizetext)}</td>
-    <td><button class="btn sm" data-rec="${esc(f.rel)}">还原</button></td></tr>`).join('');
-  tb.querySelectorAll('button[data-rec]').forEach(b=>b.onclick=async()=>{
+  $('recInfo').textContent='回收站共 '+fs.length+' 个文件（.recycle 为媒体库忽略目录；按来源分组，可还原或永久删除）';
+  const box=$('recGroups');
+  if(!fs.length){ box.innerHTML='<div class="card muted">回收站为空</div>'; return; }
+  const groups={};
+  fs.forEach(f=>{ const sc=f.source||'manual'; if(!groups[sc]) groups[sc]=[]; groups[sc].push(f); });
+  const order=['manual','dup','upgrade','embed'];
+  Object.keys(groups).forEach(k=>{ if(!order.includes(k)) order.push(k); });
+  box.innerHTML=order.filter(k=>groups[k]&&groups[k].length).map(k=>{
+    const arr=groups[k];
+    const rows=arr.map(f=>`<tr><td class="mono" style="word-break:break-all">${esc(f.rel)}</td><td class="hide-m">${esc(f.sizetext)}</td>
+      <td class="no-wrap"><button class="btn sm" data-rec="${esc(f.rel)}">还原</button> <button class="btn sm danger" data-recpurge="${esc(f.rel)}">永久删除</button></td></tr>`).join('');
+    return `<div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">${esc(RECSRC[k]||k)} <span class="muted">（${arr.length} 个文件）</span></h3>
+        <button class="btn sm" data-recempty="${esc(k)}">清空本组</button>
+      </div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>文件</th><th class="hide-m">大小</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('button[data-rec]').forEach(b=>b.onclick=async()=>{
     const d2=await post('/api/recycle/restore',{root, rel:b.dataset.rec});
     toast(d2.ok?'已还原':'还原失败：'+(d2.error||''));
+    loadRecycle(); libScan();
+  });
+  box.querySelectorAll('button[data-recpurge]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('永久删除这个文件？此操作不可恢复。')) return;
+    const d2=await post('/api/recycle/purge',{root, rel:b.dataset.recpurge});
+    toast(d2.ok?'已永久删除':'删除失败：'+(d2.error||''));
     loadRecycle();
+  });
+  box.querySelectorAll('button[data-recempty]').forEach(b=>b.onclick=async()=>{
+    const sc=b.dataset.recempty;
+    if(!confirm('清空「'+esc(RECSRC[sc]||sc)+'」组全部文件？此操作不可恢复。')) return;
+    const d2=await post('/api/recycle/empty',{root, source:sc});
+    toast(d2.ok?('已清空 '+d2.removed+' 个文件'):'清空失败'); loadRecycle();
   });
 }
 async function recEmpty(){
   const root=$('libRoot').value; if(!root) return;
-  if(!confirm('清空回收站？此操作不可恢复（保留 embed-backup 内嵌备份）')) return;
-  const d=await post('/api/recycle/empty',{root});
-  toast(d.ok?'已清空':'清空失败'); loadRecycle();
+  if(!confirm('清空回收站中「手动回收 / 重复歌曲清理 / 音质升级备份」的文件？此操作不可恢复（内嵌备份会保留）')) return;
+  const d=await post('/api/recycle/empty',{root, source:''});
+  toast(d.ok?('已清空 '+d.removed+' 个文件'):'清空失败'); loadRecycle();
+}
+
+// ===== 问题提示 / 撤销 toast =====
+function openIssues(row){
+  if(!row) return;
+  const h=(S.healthByRoot[S.libRoot]||[]).find(x=>x.path===row.path);
+  const issues=(h&&h.issues)||[];
+  $('issueTitle').textContent=(row.title||'')+' - '+(row.artist||'')+' 的体检问题';
+  $('issueBody').innerHTML=issues.length?issues.map(x=>`<div style="margin-bottom:8px"><span class="badge ${x.level==='建议'?'warn':'gray'}">${CATNAME[x.cat]||x.cat}</span> <b>${esc(x.issue)}</b>${x.detail?`<div class="muted" style="margin-top:3px">${esc(x.detail)}</div>`:''}</div>`).join(''):'<div class="muted">暂无体检结果，先到「体检与补全」页执行一次体检。</div>';
+  $('issueModal').classList.remove('hidden');
+}
+let undoTimer=null, undoAction=null;
+function showUndo(msg, fn){
+  $('undoText').textContent=msg; undoAction=fn;
+  $('undoToast').classList.add('show');
+  clearTimeout(undoTimer); undoTimer=setTimeout(hideUndo, 10000);
+}
+function hideUndo(){ $('undoToast').classList.remove('show'); undoAction=null; }
+
+// ===== 已忽略的体检问题 / 日志 =====
+async function loadIgnores(){
+  const d=await api('/api/ignores');
+  if(!d.ok){ $('ignList').textContent='读取失败'; return; }
+  const items=d.items||[];
+  $('ignInfo').textContent='共忽略 '+items.length+' 条；忽略的歌曲问题会从体检结果里隐藏';
+  if(!items.length){ $('ignList').innerHTML='<span class="muted">暂无已忽略的问题</span>'; return; }
+  $('ignList').innerHTML=items.map(x=>`<div class="row" style="margin-bottom:6px"><span class="badge gray">${esc(CATNAME[x.cat]||x.cat)}</span><span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis" title="${esc(x.path)}">${esc(x.path)}</span><button class="btn sm" data-ignrm="${esc(x.path)}|${esc(x.cat)}">恢复</button></div>`).join('');
+  $('ignList').querySelectorAll('button[data-ignrm]').forEach(b=>b.onclick=async()=>{
+    const ps=b.dataset.ignrm.split('|');
+    const r=await post('/api/ignores/remove',{path:ps[0], cat:ps[1]});
+    toast(r.ok?'已恢复（下次体检会重新出现）':'恢复失败');
+    loadIgnores();
+  });
+}
+async function ignClear(){
+  if(!confirm('恢复全部已忽略的问题？')) return;
+  const d=await post('/api/ignores/clear',{});
+  toast(d.ok?'已全部恢复':'操作失败');
+  loadIgnores();
+}
+async function loadLog(){
+  const d=await api('/api/log/tail?lines=200');
+  const box=$('logBox');
+  box.style.display='block';
+  if(!d.ok){ $('logInfo').textContent=d.error||'读取失败'; box.textContent=''; return; }
+  $('logInfo').textContent='日志文件：'+d.path+'（共 '+d.total+' 行，显示最近 '+((d.lines||[]).length)+' 行）';
+  box.textContent=(d.lines||[]).join('\n');
+  box.scrollTop=box.scrollHeight;
 }
 
 // ===== 设置 =====
@@ -1918,7 +2332,7 @@ $('btnLibBatchComplete').onclick=()=>{ const ps=Array.from(S.libSel).map(p=>S.he
 $('btnLibBatchUpgrade').onclick=()=>{ const ps=Array.from(S.libSel); if(!ps.length){ toast('先勾选曲目'); return; } if(ps.length>20){ toast('一次最多检查 20 首，已取前 20 首'); } const paths=ps.slice(0,20); document.querySelector('.tabs[data-tabs="library"] button[data-sub="upgrade"]').click(); upgPreview(paths); };
 $('btnLibBatchMeta').onclick=()=>{ const ps=Array.from(S.libSel); if(!ps.length){ toast('先勾选曲目'); return; } metaOpen(ps.slice(0,30)); };
 $('btnLibRefresh').onclick=()=>{ ensureRoots(); libScan(); };
-$('libRoot').onchange=()=>{ S.libRoot=$('libRoot').value; updateRootTip(); S.libRows=[]; S.libSel.clear(); S.healthSongs=[]; S.healthSel.clear(); upgRows=[]; $('libBody').innerHTML='<tr><td colspan="8" class="empty">点击「扫描」开始读取曲目</td></tr>'; $('libInfo').textContent='已切换根目录，点击「扫描」开始'; if(!$('lib-recycle').classList.contains('hidden')) loadRecycle(); };
+$('libRoot').onchange=()=>{ S.libRoot=$('libRoot').value; updateRootTip(); S.libRows=[]; S.libSel.clear(); S.healthSongs=[]; S.healthSel.clear(); upgRows=[]; dupStageDone=false; dupExact=[]; dupSimilar=[]; orgRows=[]; orgSel=new Set(); $('libBody').innerHTML='<tr><td colspan="8" class="empty">点击「扫描」开始读取曲目</td></tr>'; $('libInfo').textContent='已切换根目录，点击「扫描」开始'; if(!$('lib-recycle').classList.contains('hidden')) loadRecycle(); };
 $('btnRootsManage').onclick=()=>{ document.querySelector('#nav button[data-tab="settings"]').click(); document.querySelector('.tabs[data-tabs="settings"] button[data-sub="library"]').click(); };
 $('btnHealthRun').onclick=runHealth;
 $('healthKw').oninput=()=>{ S.healthShow=150; renderHealth(); };
@@ -1942,6 +2356,24 @@ $('btnImpUncheckAll').onclick=()=>{ S.imp.forEach(it=>it.checked=false); renderI
 $('btnImpForce').onclick=impForce;
 $('btnImpStop').onclick=impStop;
 $('btnOrgPreview').onclick=orgPreview;
+$('orgStandard').onchange=()=>orgApplyStandard($('orgStandard').value);
+$('btnOrgStdSave').onclick=orgSaveStandard;
+$('btnOrgStdDel').onclick=orgDeleteStandard;
+$('orgStatusFilter').onchange=renderOrg;
+$('orgShowAll').onchange=renderOrg;
+$('btnOrgCheckTodo').onclick=orgCheckTodo;
+$('btnOrgUncheck').onclick=()=>{ orgSel=new Set(); renderOrg(); };
+$('orgCheckAll').onchange=()=>{ const rows=orgFilteredRows().filter(r=>r.status==='todo'); if($('orgCheckAll').checked) rows.forEach(r=>orgSel.add(r.from)); else rows.forEach(r=>orgSel.delete(r.from)); renderOrg(); };
+$('btnDupRun').onclick=dupRun;
+$('dupKind').onchange=dupRender;
+$('btnDupRefresh').onclick=()=>pollDup();
+$('btnDupIgnBox').onclick=dupToggleIgnBox;
+$('issueClose').onclick=()=>$('issueModal').classList.add('hidden');
+$('undoBtn').onclick=async()=>{ const f=undoAction; hideUndo(); if(f) await f(); };
+$('btnIgnRefresh').onclick=loadIgnores;
+$('btnIgnClear').onclick=ignClear;
+$('btnLogLoad').onclick=loadLog;
+$('btnLogDl').onclick=()=>{ location.href=U('/api/log/download'); };
 $('btnOrgApply').onclick=orgApply;
 $('btnOrgUndo').onclick=orgUndo;
 $('btnRecRefresh').onclick=loadRecycle;

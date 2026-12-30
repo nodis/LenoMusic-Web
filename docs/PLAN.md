@@ -402,3 +402,20 @@ services:
   - 同名目标在批次内/磁盘上冲突时自动生成 `名称 (2).mp3`、`(3)`…，不再静默失败。
   - 撤销日志改为执行开始即建条目、每轮追加保存，执行中途中断也能撤销已移动的文件。
   - 体检页：表头新增全选复选框（三态），工具栏新增「问题类型」下拉（全部 / 音频 / 歌词 / 封面 / 标签 / 重复）并与顶部统计卡片联动，新增「已选 N 首」计数。
+
+## v0.2.5 记录（2026-12-30）
+
+- 整理改为幂等：
+  - 新增整理标准 `data/organize-standards.json`（保存 / 同名更新 / 删除 / 当前项）与接口 `/api/organize/standards`、`/standards/save`、`/standards/delete`。
+  - 分类为 5 类：`done` 已符合模板 / `todo` 待整理 / `copy` 同曲已有整理后文件（重复副本）/ `conflict` 模板冲突（目标已有另一首歌）/ `ignored` 已忽略（`data/organize-ignores.json`，接口 `/api/organize/ignore`）。
+  - 去掉「目标已存在自动加序号 (2)(3)」：冲突只提示，绝不自动改名/覆盖；执行只移动「待整理」且只处理勾选项（`paths`）。
+  - 前端默认只显示待整理；可勾选「显示已整理/副本/冲突/已忽略」全量查看（换新模板时），支持状态下拉、勾选全部待整理、清空勾选、忽略/取消忽略。
+- 重复歌曲子页：
+  - `DupJob` 后台分片（scan → fp → group），接口 `/api/dup/start`、`/api/dup/status`、`/api/dup/ignore`、`/api/dup/ignores`、`/api/dup/recycle`、`/api/dup/merge`。
+  - 完全重复：按大小分组，大小相同才计算头 512KB + 尾 512KB 的 MD5 指纹（`crypto.md5`），指纹相同成组。
+  - 疑似重复：歌名核心词 + 版本标签分桶，歌手匹配且时长差 ≤ 5 秒聚类，排除已归入完全重复的文件。
+  - 建议保留排序：音质档位 → 大小 → 时长 → 目录层级 → 有下载历史 → 文件名规范 → 非「(n)」副本 → 路径字典序；组内可改选保留。
+  - 合并：保留项缺歌词/封面时从其他副本复制旁车，再回收其余；回收来源标记 `dup`。忽略分组 `data/dup-ignores.json` 可恢复。
+- 回收站来源：`data/recycle-sources.json`（rel → manual/dup/upgrade/embed）；升级替换备份在 `poll_upgrade` 成功后标记 `upgrade`；`recycle_list` 返回 source/sourceLabel；`recycle_empty(root, source)` 按来源清空；新增 `recycle_purge` 永久删除单个文件（`/api/recycle/purge`）；还原时清掉来源标记。
+- 前端体验：曲目页问题徽标 `title` + 点击浮层（`#issueModal`）；「回收」→「移至回收站」+ 5 秒撤销条（`/api/recycle/restore`）；回收站按来源分组显示，支持还原 / 永久删除 / 清空本组；设置→音乐库与补全新增「已忽略的体检问题」恢复列表；设置→关于新增「运行日志」查看最近 200 行 / 下载（`/api/log/tail`、`/api/log/download`，日志路径取 `TRIM_PKGVAR/lenomusic-web.log`）。
+- 版本 0.2.5（state / manifest / Dockerfile / README / 部署与商店文档）。

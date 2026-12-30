@@ -17,6 +17,7 @@ import "../core/songrow.leno" as srow
 import "../core/match_score.leno" as ms
 import "WebNet" as net
 use net.(Response)
+import "Crypto" as crypto
 import "../core/dl_engine.leno" as eng
 import "./state.leno" as st
 import "./roots.leno" as roots
@@ -1214,7 +1215,67 @@ export func recycle_ensure(string rootPath): string {
     return rc
 }
 
-export func recycle_move(string rootPath, string path): string {
+// 回收来源记录（data/recycle-sources.json）：manual 手动回收 / dup 重复歌曲清理 / upgrade 音质升级备份 / embed 内嵌备份
+func recycle_src_file(): string {
+    return dirs.join(st.data_dir(), "recycle-sources.json")
+}
+
+func recycle_src_load(): Dict[string, any] {
+    Dict[string, any] res = {}
+    string p = recycle_src_file()
+    if not files.exists(p) { return res }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            var m = d.get("items", {})
+            if m is Dict => md {
+                for md to k { res[_str(k)] = _str(md.get(k, "")) }
+            }
+        }
+    } catch e {
+        print("[warn] 读取回收站来源失败\n")
+    }
+    return res
+}
+
+func recycle_src_save(Dict[string, any] m) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(recycle_src_file(), {version: 1, items: m})
+    } catch e { print("[warn] 写入回收站来源失败\n") }
+}
+
+export func recycle_source_of(string rel): string {
+    if rel.starts_with("embed-backup/") { return "embed" }
+    Dict[string, any] m = recycle_src_load()
+    if m.has(rel) {
+        string v = _str(m.get(rel, ""))
+        if v != "" { return v }
+    }
+    return "manual"
+}
+
+export func recycle_source_label(string source): string {
+    if source == "dup" { return "重复歌曲清理" }
+    if source == "upgrade" { return "音质升级备份" }
+    if source == "embed" { return "内嵌备份" }
+    return "手动回收"
+}
+
+export func recycle_mark(string rootPath, string target, string source) {
+    // target 形如 <root>/.recycle/<日期>/<相对路径>，rel 取 .recycle/ 之后的部分
+    if target == "" { return }
+    string rc = dirs.join(rootPath, ".recycle")
+    string t = roots.clean_path(target)
+    string r = roots.clean_path(rc)
+    if not t.starts_with(r + "/") { return }
+    string rel = t.slice(r.len() + 1, t.len() - 1)
+    Dict[string, any] m = recycle_src_load()
+    m[rel] = source
+    recycle_src_save(m)
+}
+
+export func recycle_move_src(string rootPath, string path, string source): string {
     string rc = recycle_ensure(rootPath)
     string day = times.format(times.now(), "%Y-%m-%d")
     string rel = dirs.basename(path)
@@ -1236,11 +1297,16 @@ export func recycle_move(string rootPath, string path): string {
                 try { if not files.exists(t2) { dirs.rename(sp, t2) } } catch e { print("[warn] 旁车移动失败：" + sp + "\n") }
             }
         }
+        recycle_mark(rootPath, target, source)
         try { hist.mark_status(path, "已回收") } catch e { return target }
         return target
     } catch e {
         return ""
     }
+}
+
+export func recycle_move(string rootPath, string path): string {
+    return recycle_move_src(rootPath, path, "manual")
 }
 
 func walk_recycle(string dir, string base, int depth, Array[Dict] out) {
@@ -1257,7 +1323,9 @@ func walk_recycle(string dir, string base, int depth, Array[Dict] out) {
             if isd {
                 walk_recycle(p, base, depth + 1, out)
             } else {
-                out.add({rel: rel, name: nm, size: file_size(p), sizetext: strings.fmt_size(file_size(p)), isAudio: is_audio_name(nm)})
+                string sc = recycle_source_of(rel)
+                out.add({rel: rel, name: nm, size: file_size(p), sizetext: strings.fmt_size(file_size(p)),
+                         isAudio: is_audio_name(nm), source: sc, sourceLabel: recycle_source_label(sc)})
             }
         }
     } catch e {
@@ -1294,6 +1362,15 @@ export func recycle_restore(string rootPath, string rel): Dict {
     try {
         if not dirs.exists(dirs.dirname(dst)) { dirs.mkdir_p(dirs.dirname(dst)) }
         dirs.rename(src, dst)
+        Dict[string, any] m = recycle_src_load()
+        if m.has(r) {
+            Dict[string, any] keep = {}
+            for m to k {
+                string sk = _str(k)
+                if sk != r { keep[sk] = m.get(k, "") }
+            }
+            recycle_src_save(keep)
+        }
         return {ok: true, path: dst}
     } catch e {
         return {ok: false, error: "还原失败：" + _str(e)}
@@ -1315,28 +1392,81 @@ func rm_rf(string dir) {
     }
 }
 
-export func recycle_empty(string rootPath): Dict {
+func cleanup_empty_dirs(string dir, int depth) {
+    if depth > 5 { return }
+    try {
+        for dirs.listdir(dir) to nm0 {
+            string nm = _str(nm0)
+            string p = dirs.join(dir, nm)
+            bool isd = false
+            try { isd = dirs.is_dir(p) } catch e { isd = false }
+            if not isd { continue }
+            cleanup_empty_dirs(p, depth + 1)
+            try {
+                if dirs.listdir(p).len() == 0 { dirs.delete(p) }
+            } catch e2 { print("[warn] 清理空目录失败：" + p + "\n") }
+        }
+    } catch e {
+        return
+    }
+}
+
+export func recycle_purge(string rootPath, string rel): Dict {
+    string rc = dirs.join(rootPath, ".recycle")
+    string r = roots.clean_path(rel)
+    if r == "" { return {ok: false, error: "非法路径"} }
+    string p = roots.clean_path(dirs.join(rc, r))
+    string rcp = roots.clean_path(rc)
+    if not p.starts_with(rcp + "/") { return {ok: false, error: "非法路径"} }
+    if not files.exists(p) { return {ok: false, error: "文件不存在"} }
+    try {
+        files.delete(p)
+        cleanup_empty_dirs(rc, 0)
+    } catch e {
+        return {ok: false, error: "删除失败：" + _str(e)}
+    }
+    // 清掉来源记录
+    Dict[string, any] m = recycle_src_load()
+    if m.has(r) {
+        Dict[string, any] keep = {}
+        for m to k {
+            string sk = _str(k)
+            if sk != r { keep[sk] = m.get(k, "") }
+        }
+        recycle_src_save(keep)
+    }
+    return {ok: true, rel: r}
+}
+
+// 按来源清空（source 为空字符串 = 清空手动/重复/升级，保留内嵌备份；否则仅清对应来源）
+export func recycle_empty(string rootPath, string source): Dict {
     string rc = dirs.join(rootPath, ".recycle")
     if not dirs.exists(rc) { return {ok: true, removed: 0} }
     int n = 0
-    try {
-        for dirs.listdir(rc) to nm0 {
-            string nm = _str(nm0)
-            if nm == ".nomedia" or nm == ".plexignore" or nm == "embed-backup" { continue }
-            string p = dirs.join(rc, nm)
-            bool isd = false
-            try { isd = dirs.is_dir(p) } catch e { isd = false }
-            if isd {
-                rm_rf(p)
-                try { dirs.delete(p) } catch e { print("[warn] 删除目录失败：" + p + "\n") }
-            } else {
-                try { files.delete(p) } catch e { print("[warn] 删除失败：" + p + "\n") }
-            }
+    Array[Dict] fl = recycle_list(rootPath)
+    for fl to f {
+        string rel = _str(f.get("rel", ""))
+        string sc = _str(f.get("source", "manual"))
+        bool hit = false
+        if source == "" { hit = sc != "embed" } else { hit = sc == source }
+        if not hit { continue }
+        string fp = dirs.join(rc, rel)
+        try {
+            files.delete(fp)
             n = n + 1
-        }
-    } catch e {
-        return {ok: false, error: _str(e)}
+        } catch e { print("[warn] 删除失败：" + fp + "\n") }
     }
+    cleanup_empty_dirs(rc, 0)
+    // 同步清掉来源记录
+    Dict[string, any] m = recycle_src_load()
+    Dict[string, any] keep = {}
+    for m to k {
+        string srel = _str(k)
+        bool hit = false
+        if source == "" { hit = true } else { hit = recycle_source_of(srel) == source }
+        if not hit { keep[srel] = m.get(k, "") }
+    }
+    recycle_src_save(keep)
     return {ok: true, removed: n}
 }
 
@@ -1504,6 +1634,7 @@ export struct OrganizeJob {
     bool finished = false
     string error = ""
     string mode = "preview"
+    string standard = ""
     string root = ""
     string pathTpl = ""
     string nameTpl = ""
@@ -1516,18 +1647,168 @@ export struct OrganizeJob {
     bool planned = false
     Array[Dict] plan = []
     int planPos = 0
-    int changes = 0
-    int conflicts = 0
+    int cntDone = 0
+    int cntTodo = 0
+    int cntCopy = 0
+    int cntConflict = 0
+    int cntIgnored = 0
+    Array[string] selected = []
     Array[Dict] moves = []
     Array[Dict] fails = []
     int okCount = 0
     int failCount = 0
     Array[Dict] results = []
-    Dict[string, bool] used = {}
     int logIdx = -1
 }
 
 export var gOrg = new OrganizeJob()
+
+// ==================== 整理标准（可保存/命名/复用） ====================
+func org_std_file(): string {
+    return dirs.join(st.data_dir(), "organize-standards.json")
+}
+
+func org_std_read(): Dict[string, any] {
+    Dict[string, any] res = {}
+    res["version"] = 1
+    res["current"] = ""
+    res["standards"] = []
+    string p = org_std_file()
+    if not files.exists(p) { return res }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            Dict[string, any] out = {}
+            out["version"] = 1
+            out["current"] = _str(d.get("current", ""))
+            Array[Dict] arr = []
+            var sv = d.get("standards", [])
+            if sv is Array => a0 {
+                for a0 to x { if x is Dict => xd { arr.add(xd) } }
+            }
+            out["standards"] = arr
+            return out
+        }
+    } catch e {
+        print("[warn] 读取整理标准失败\n")
+    }
+    return res
+}
+
+func org_std_write(Dict[string, any] d) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(org_std_file(), d)
+    } catch e { print("[warn] 写入整理标准失败\n") }
+}
+
+export func org_standards_list(): Dict {
+    Dict[string, any] d = org_std_read()
+    Array[Dict] arr = []
+    var sv = d.get("standards", [])
+    if sv is Array => a0 { for a0 to x { if x is Dict => xd { arr.add(xd) } } }
+    return {ok: true, current: _str(d.get("current", "")), standards: arr}
+}
+
+export func org_standards_save(string name, string pathTpl, string nameTpl, bool onlyHistory): Dict {
+    string err = ntpl.validate(pathTpl)
+    if err != "" { return {ok: false, error: "目录模板错误：" + err} }
+    string err2 = ntpl.validate(nameTpl)
+    if err2 != "" { return {ok: false, error: "文件名模板错误：" + err2} }
+    string nm = name.trim()
+    if nm == "" {
+        nm = "标准 " + times.format(times.now(), "%m-%d %H:%M")
+        if pathTpl != "" { nm = pathTpl }
+    }
+    Dict[string, any] d = org_std_read()
+    Array[Dict[string, any]] arr = []
+    var sv = d.get("standards", [])
+    if sv is Array => a0 { for a0 to x { if x is Dict => xd { arr.add(xd) } } }
+    string id = "std" + _str(times.now()) + "_" + _str(_int(times.ms()) % 1000)
+    // 同名覆盖（更新模板）
+    bool updated = false
+    for arr to it0 {
+        if _str(it0.get("name", "")) == nm {
+            it0["pathTpl"] = pathTpl
+            it0["nameTpl"] = nameTpl
+            it0["onlyHistory"] = onlyHistory
+            it0["time"] = times.format(times.now(), "%Y-%m-%d %H:%M:%S")
+            id = _str(it0.get("id", id))
+            updated = true
+            break
+        }
+    }
+    if not updated {
+        arr.add({id: id, name: nm, pathTpl: pathTpl, nameTpl: nameTpl, onlyHistory: onlyHistory,
+                 time: times.format(times.now(), "%Y-%m-%d %H:%M:%S")})
+    }
+    d["standards"] = arr
+    d["current"] = id
+    org_std_write(d)
+    return {ok: true, id: id, updated: updated, standards: arr}
+}
+
+export func org_standards_delete(string id): Dict {
+    Dict[string, any] d = org_std_read()
+    Array[Dict] arr = []
+    var sv = d.get("standards", [])
+    if sv is Array => a0 { for a0 to x { if x is Dict => xd { if _str(xd.get("id", "")) != id { arr.add(xd) } } } }
+    d["standards"] = arr
+    if _str(d.get("current", "")) == id { d["current"] = "" }
+    org_std_write(d)
+    return {ok: true, standards: arr}
+}
+
+// ==================== 整理忽略列表 ====================
+func org_ignore_file(): string {
+    return dirs.join(st.data_dir(), "organize-ignores.json")
+}
+
+export func org_ignores_list(): Array[Dict] {
+    Array[Dict] out = []
+    string p = org_ignore_file()
+    if not files.exists(p) { return out }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            var arr = d.get("items", [])
+            if arr is Array => a0 { for a0 to x { if x is Dict => xd { out.add(xd) } } }
+        }
+    } catch e { print("[warn] 读取整理忽略失败\n") }
+    return out
+}
+
+func org_ignores_save(Array[Dict] items) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(org_ignore_file(), {version: 1, items: items})
+    } catch e { print("[warn] 写入整理忽略失败\n") }
+}
+
+export func org_ignore_add(string path, string target): Dict {
+    Array[Dict] items = org_ignores_list()
+    for items to it0 {
+        if _str(it0.get("path", "")) == path and _str(it0.get("target", "")) == target { return {ok: true} }
+    }
+    items.add({path: path, target: target, time: times.format(times.now(), "%Y-%m-%d %H:%M:%S")})
+    org_ignores_save(items)
+    return {ok: true, total: items.len()}
+}
+
+export func org_ignore_remove(string path, string target): Dict {
+    Array[Dict] keep = []
+    for org_ignores_list() to it0 {
+        if _str(it0.get("path", "")) == path and _str(it0.get("target", "")) == target { continue }
+        keep.add(it0)
+    }
+    org_ignores_save(keep)
+    return {ok: true, total: keep.len()}
+}
+
+export func org_ignore_clear(): Dict {
+    org_ignores_save([])
+    return {ok: true}
+}
 
 func org_log_read(): Array[Dict] {
     string p = dirs.join(st.data_dir(), "organize-log.json")
@@ -1567,13 +1848,24 @@ func move_sidecars(string oldPath, string newPath) {
     }
 }
 
-func org_plan_one(string rootPath, string p, Array[string] row, Array[Array[string]] recs): Dict {
-    Array[string] pl = plan_one(rootPath, p, row, gOrg.pathTpl, gOrg.nameTpl, recs)
-    string target = pl[1]
-    return {"from": p, "to": target, title: lib.lib_title(row) + " - " + lib.lib_artist(row)}
+func org_same_song(Array[string] a, Array[string] b): bool {
+    if a.len() == 0 or b.len() == 0 { return false }
+    string ta = lib.lib_title(a)
+    string tb = lib.lib_title(b)
+    if ms.core_title(ta) == "" or ms.core_title(ta) != ms.core_title(tb) { return false }
+    if not _same_tags(ms.version_tags(ta), ms.version_tags(tb)) { return false }
+    if not ms.artist_match(lib.lib_artist(a), lib.lib_artist(b)) { return false }
+    int da = lib.lib_dur(a)
+    int db = lib.lib_dur(b)
+    if da > 0 and db > 0 {
+        int d = da - db
+        if d < 0 { d = -d }
+        if d > 5 { return false }
+    }
+    return true
 }
 
-func org_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory, string mode): Dict {
+func org_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory, string mode, Array[string] selected, string standard): Dict {
     if gOrg.active { return {ok: false, error: "已有整理任务在进行中，请稍候"} }
     string err = ntpl.validate(pathTpl)
     if err != "" { return {ok: false, error: "目录模板错误：" + err} }
@@ -1587,6 +1879,7 @@ func org_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory
     gOrg.finished = false
     gOrg.error = ""
     gOrg.mode = mode
+    gOrg.standard = standard
     gOrg.root = rootPath
     gOrg.pathTpl = pathTpl
     gOrg.nameTpl = nameTpl
@@ -1599,14 +1892,17 @@ func org_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory
     gOrg.planned = false
     gOrg.plan = []
     gOrg.planPos = 0
-    gOrg.changes = 0
-    gOrg.conflicts = 0
+    gOrg.cntDone = 0
+    gOrg.cntTodo = 0
+    gOrg.cntCopy = 0
+    gOrg.cntConflict = 0
+    gOrg.cntIgnored = 0
+    gOrg.selected = selected
     gOrg.moves = []
     gOrg.fails = []
     gOrg.okCount = 0
     gOrg.failCount = 0
     gOrg.results = []
-    gOrg.used = {}
     gOrg.logIdx = -1
     if paths.len() == 0 {
         gOrg.active = false
@@ -1615,12 +1911,48 @@ func org_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory
     return {ok: true, total: paths.len(), mode: mode}
 }
 
+// 分类：done 已整理 / todo 待整理 / copy 同曲已有副本 / conflict 模板冲突 / ignored 已忽略
+func org_classify(string p, string target, Array[string] row, Dict[string, Array[string]] claimed, Dict[string, Array[string]] rowsByPath): Dict {
+    if target == p { return {status: "done", note: "已符合当前模板"} }
+    // 忽略列表
+    for org_ignores_list() to it0 {
+        if _str(it0.get("path", "")) == p and _str(it0.get("target", "")) == target {
+            return {status: "ignored", note: "已忽略"}
+        }
+    }
+    bool exists = files.exists(target)
+    Array[string] trow = []
+    if exists {
+        if rowsByPath.has(target) { trow = rowsByPath[target] }
+        else {
+            trow = scan_probe(target)
+            if trow.len() > 0 { rowsByPath[target] = trow }
+        }
+    }
+    if not exists and claimed.has(target) { trow = claimed[target] }
+    if exists or trow.len() > 0 {
+        if org_same_song(row, trow) {
+            return {status: "copy", note: "同曲已有整理后文件，已归入「重复歌曲」，无需重复整理"}
+        }
+        return {status: "conflict", note: "模板冲突：目标路径已有另一首歌（建议改用更有区分度的模板，如 {title}-{artists}）"}
+    }
+    return {status: "todo", note: "可整理"}
+}
+
 func org_build_plan() {
     Array[Array[string]] recs = hist.load()
     Array[Dict] out = []
-    int change = 0
-    int conflict = 0
-    Dict[string, bool] claimed = {}
+    int cDone = 0
+    int cTodo = 0
+    int cCopy = 0
+    int cConflict = 0
+    int cIgnored = 0
+    Dict[string, Array[string]] claimed = {}
+    Dict[string, Array[string]] rowsByPath = {}
+    for gOrg.rows to r0 { rowsByPath[lib.lib_path(r0)] = r0 }
+    bool onlySel = gOrg.mode == "apply" and gOrg.selected.len() > 0
+    Dict[string, bool] selMap = {}
+    for gOrg.selected to sp { selMap[sp] = true }
     for gOrg.rows to r {
         string p = lib.lib_path(r)
         bool inHist = false
@@ -1628,25 +1960,41 @@ func org_build_plan() {
             if hist.hpath(rc) == p { inHist = true; break }
         }
         if gOrg.onlyHistory and not inHist { continue }
-        Dict one = org_plan_one(gOrg.root, p, r, recs)
-        string target = _str(one.get("to", ""))
-        if target == p { continue }
-        bool conf = files.exists(target) or claimed.has(target)
-        if conf { conflict = conflict + 1 }
-        claimed[target] = true
-        one["inHistory"] = inHist
-        one["conflict"] = conf
-        out.add(one)
-        change = change + 1
+        Array[string] pl = plan_one(gOrg.root, p, r, gOrg.pathTpl, gOrg.nameTpl, recs)
+        string target = pl[1]
+        Dict cls = org_classify(p, target, r, claimed, rowsByPath)
+        string stt = _str(cls.get("status", "todo"))
+        if stt == "done" { cDone = cDone + 1 }
+        eif stt == "todo" {
+            cTodo = cTodo + 1
+            claimed[target] = r
+        }
+        eif stt == "copy" { cCopy = cCopy + 1 }
+        eif stt == "conflict" { cConflict = cConflict + 1 }
+        eif stt == "ignored" { cIgnored = cIgnored + 1 }
+        if onlySel and not selMap.has(p) { continue }
+        if gOrg.mode == "apply" and stt != "todo" {
+            out.add({"from": p, "to": target, status: stt, note: _str(cls.get("note", "")),
+                     title: lib.lib_title(r) + " - " + lib.lib_artist(r), inHistory: inHist})
+            continue
+        }
+        out.add({"from": p, "to": target, status: stt, note: _str(cls.get("note", "")),
+                 title: lib.lib_title(r) + " - " + lib.lib_artist(r),
+                 artist: lib.lib_artist(r), quality: lib.lib_qname(r), rank: lib.lib_rank(r),
+                 duration: lib.lib_dur(r), size: lib.lib_size(r), inHistory: inHist,
+                 conflict: stt == "copy" or stt == "conflict"})
     }
     gOrg.plan = out
-    gOrg.changes = change
-    gOrg.conflicts = conflict
+    gOrg.cntDone = cDone
+    gOrg.cntTodo = cTodo
+    gOrg.cntCopy = cCopy
+    gOrg.cntConflict = cConflict
+    gOrg.cntIgnored = cIgnored
     gOrg.planned = true
     gOrg.planPos = 0
     if gOrg.mode == "apply" {
         Array[Dict] logs = org_log_read()
-        Dict entry = {time: times.format(times.now(), "%Y-%m-%d %H:%M:%S"), moves: [], done: false}
+        Dict entry = {"time": times.format(times.now(), "%Y-%m-%d %H:%M:%S"), "moves": [], "done": false}
         logs.add(entry)
         while logs.len() > 30 { logs.remove(0) }
         org_log_write(logs)
@@ -1656,21 +2004,6 @@ func org_build_plan() {
         gOrg.active = false
         gOrg.finished = true
     }
-}
-
-// 目标冲突时自动加 (2)(3)…
-func org_pick_target(string dstp): string {
-    if not files.exists(dstp) and not gOrg.used.has(dstp) { return dstp }
-    string dir = dirs.dirname(dstp)
-    string base = dirs.stem(dirs.basename(dstp))
-    string ext = dirs.extname(dstp)
-    int n = 2
-    while n < 500 {
-        string cand = dirs.join(dir, base + " (" + _str(n) + ")" + ext)
-        if not files.exists(cand) and not gOrg.used.has(cand) { return cand }
-        n = n + 1
-    }
-    return ""
 }
 
 func org_step() {
@@ -1696,7 +2029,7 @@ func org_step() {
         }
         return
     }
-    // 阶段 2：执行移动（每轮 40 个）
+    // 阶段 2：执行移动（每轮 40 个；只移动「待整理」，绝不加序号/覆盖）
     int n = 0
     while gOrg.planPos < gOrg.plan.len() and n < 40 {
         Dict rd = gOrg.plan[gOrg.planPos]
@@ -1705,32 +2038,33 @@ func org_step() {
         n = n + 1
         string srcp = _str(rd.get("from", ""))
         string dstp = _str(rd.get("to", ""))
+        string stt = _str(rd.get("status", "todo"))
+        if stt != "todo" {
+            gOrg.failCount = gOrg.failCount + 1
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": _str(rd.get("note", "不是待整理项，已跳过"))})
+            continue
+        }
         if srcp == "" or dstp == "" { continue }
         if not files.exists(srcp) {
             gOrg.failCount = gOrg.failCount + 1
-            gOrg.fails.add({"from": srcp, "to": dstp, "error": "原文件不存在（可能已被移动）"})
-            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "原文件不存在"})
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "原文件不存在（可能已被移动）"})
             continue
         }
-        string realDst = org_pick_target(dstp)
-        if realDst == "" {
+        if files.exists(dstp) {
             gOrg.failCount = gOrg.failCount + 1
-            gOrg.fails.add({"from": srcp, "to": dstp, "error": "同名文件过多，无法生成新文件名"})
-            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "同名文件过多"})
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "目标路径已存在文件，为避免覆盖已跳过"})
             continue
         }
         try {
-            if not dirs.exists(dirs.dirname(realDst)) { dirs.mkdir_p(dirs.dirname(realDst)) }
-            dirs.rename(srcp, realDst)
-            move_sidecars(srcp, realDst)
-            try { hist.update_path(srcp, realDst) } catch e { print("[warn] 历史路径更新失败\n") }
-            gOrg.used[realDst] = true
-            gOrg.moves.add({"old": srcp, "new": realDst})
+            if not dirs.exists(dirs.dirname(dstp)) { dirs.mkdir_p(dirs.dirname(dstp)) }
+            dirs.rename(srcp, dstp)
+            move_sidecars(srcp, dstp)
+            try { hist.update_path(srcp, dstp) } catch e { print("[warn] 历史路径更新失败\n") }
+            gOrg.moves.add({"old": srcp, "new": dstp})
             gOrg.okCount = gOrg.okCount + 1
-            gOrg.results.add({"from": srcp, "to": realDst, "ok": true, "msg": "已移动"})
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": true, "msg": "已移动"})
         } catch e {
             gOrg.failCount = gOrg.failCount + 1
-            gOrg.fails.add({"from": srcp, "to": dstp, "error": _str(e)})
             gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "移动失败：" + _str(e)})
         }
     }
@@ -1766,15 +2100,21 @@ export func organize_job_status(): Dict {
         for gOrg.results to r { resOut.add(r) }
     }
     return {ok: true, active: gOrg.active, finished: gOrg.finished, error: gOrg.error, mode: gOrg.mode,
-            total: gOrg.total, done: gOrg.done, changes: gOrg.changes, conflicts: gOrg.conflicts,
+            standard: gOrg.standard,
+            total: gOrg.total, done: gOrg.done,
+            changes: gOrg.cntTodo, conflicts: gOrg.cntCopy + gOrg.cntConflict,
+            counts: {done: gOrg.cntDone, todo: gOrg.cntTodo, copy: gOrg.cntCopy, conflict: gOrg.cntConflict, ignored: gOrg.cntIgnored},
             rows: rowsOut, moved: gOrg.okCount, failed: gOrg.failCount, fails: gOrg.fails, results: resOut}
 }
 
 export func organize_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory, string mode): Dict {
-    return org_start(rootPath, pathTpl, nameTpl, onlyHistory, mode)
+    return org_start(rootPath, pathTpl, nameTpl, onlyHistory, mode, [], "")
 }
 
-// 旧同步版本（保留兼容）
+export func organize_start_sel(string rootPath, string pathTpl, string nameTpl, bool onlyHistory, string mode, Array[string] selected, string standard): Dict {
+    return org_start(rootPath, pathTpl, nameTpl, onlyHistory, mode, selected, standard)
+}
+
 export func organize_preview(string rootPath, string pathTpl, string nameTpl, bool onlyHistory): Dict {
     string err = ntpl.validate(pathTpl)
     if err != "" { return {ok: false, error: "目录模板错误：" + err} }
@@ -2214,6 +2554,17 @@ export func poll_upgrade() {
                             if cm.len() >= 2 and cm[0] == "1" {
                                 done = true
                                 finalMsg = "已升级为 " + dirs.extname(_str(cm[1])).to_lower()
+                                // 标记：本次旧文件备份属于「音质升级备份」
+                                try {
+                                    string rp0 = roots.clean_path(root)
+                                    string pp0 = roots.clean_path(p)
+                                    string relp = dirs.basename(pp0)
+                                    if pp0.starts_with(rp0 + "/") { relp = pp0.slice(rp0.len() + 1, pp0.len() - 1) }
+                                    string stamp = times.format(times.now(), "%Y%m%d")
+                                    recycle_mark(root, dirs.join(dirs.join(root, ".recycle/" + stamp), relp), "upgrade")
+                                } catch e4 {
+                                    print("[warn] 标记升级备份来源失败\n")
+                                }
                             } else {
                                 finalMsg = cm[1]
                                 try { lib.clean_dir(root + "/.upgrade") } catch e2 { print("[warn] 清理升级临时目录失败\n") }
@@ -2618,4 +2969,566 @@ export func local_index(): Array[Dict] {
 export func local_index_reset() {
     gIndexRows = []
     gIndexAt = 0
+}
+
+// ==================== 重复歌曲检测（完全重复 / 疑似重复） ====================
+export struct DupJob {
+    bool active = false
+    bool finished = false
+    string error = ""
+    string root = ""
+    string stage = "scan"
+    int total = 0
+    int done = 0
+    int scanPos = 0
+    Array[string] paths = []
+    Array[Array[string]] rows = []
+    Array[string] fpPaths = []
+    int fpPos = 0
+    Dict[string, any] fps = {}
+    Array[Dict] exact = []
+    Array[Dict] similar = []
+    int exactFiles = 0
+    int similarFiles = 0
+}
+
+export var gDup = new DupJob()
+
+func dup_ignore_file(): string {
+    return dirs.join(st.data_dir(), "dup-ignores.json")
+}
+
+export func dup_ignores_list(): Array[string] {
+    Array[string] out = []
+    string p = dup_ignore_file()
+    if not files.exists(p) { return out }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            var arr = d.get("items", [])
+            if arr is Array => a0 { for a0 to x { out.add(_str(x)) } }
+        }
+    } catch e {
+        print("[warn] 读取重复忽略失败\n")
+    }
+    return out
+}
+
+func dup_ignores_save(Array[string] items) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(dup_ignore_file(), {version: 1, items: items})
+    } catch e { print("[warn] 写入重复忽略失败\n") }
+}
+
+export func dup_ignore_add(string id): Dict {
+    if id == "" { return {ok: false, error: "缺少分组标识"} }
+    Array[string] items = dup_ignores_list()
+    for items to x { if x == id { return {ok: true, total: items.len()} } }
+    items.add(id)
+    dup_ignores_save(items)
+    return {ok: true, total: items.len()}
+}
+
+export func dup_ignore_remove(string id): Dict {
+    Array[string] keep = []
+    for dup_ignores_list() to x { if x != id { keep.add(x) } }
+    dup_ignores_save(keep)
+    return {ok: true, total: keep.len()}
+}
+
+export func dup_ignore_clear(): Dict {
+    dup_ignores_save([])
+    return {ok: true}
+}
+
+// 头 512KB + 尾 512KB 的 MD5（大小相同才会算，快速判定是否同一文件）
+func dup_fp(string p, int size): string {
+    try {
+        var f = files.open(p, "rb")
+        if f == null { return "" }
+        string head = f.read(262144)
+        int tp = size - 262144
+        if tp < 0 { tp = 0 }
+        if f.seek(tp, "set") != 0 { f.close(); return "" }
+        string tail = f.read(262144)
+        f.close()
+        return crypto.md5(head) + ":" + crypto.md5(tail)
+    } catch e {
+        return ""
+    }
+}
+
+func dup_depth(string root, string p): int {
+    string rp = roots.clean_path(root)
+    string pp = roots.clean_path(p)
+    string rel = pp
+    if pp.starts_with(rp + "/") { rel = pp.slice(rp.len() + 1, pp.len() - 1) }
+    return rel.split("/").len()
+}
+
+func dup_name_ok(Array[string] r): bool {
+    string t = lib.lib_title(r)
+    string a = lib.lib_artist(r)
+    string nm = dirs.basename(lib.lib_path(r))
+    if t == "" { return false }
+    string low = nm.to_lower()
+    bool hasT = low.find(t.to_lower()) >= 0
+    bool hasA = a == "" or low.find(a.to_lower()) >= 0
+    return hasT and hasA and nm.find(" - ") >= 0
+}
+
+func dup_item(Array[string] r, string root, Dict[string, any] histSet): Dict {
+    string p = lib.lib_path(r)
+    int sz = lib.lib_size(r)
+    if sz <= 0 { sz = file_size(p) }
+    int dur = lib.lib_dur(r)
+    return {
+        path: p, name: dirs.basename(p), dir: dirs.dirname(p),
+        size: sz, sizeText: strings.fmt_size(sz),
+        quality: lib.lib_qname(r), rank: lib.lib_rank(r),
+        duration: dur, durText: _dur_text(dur),
+        depth: dup_depth(root, p), inHistory: histSet.has(p), nameOk: dup_name_ok(r),
+        copyName: (dirs.basename(p).find(" (") >= 0 or dirs.basename(p).ends_with(")"))
+    }
+}
+
+func _dur_text(int sec): string {
+    if sec <= 0 { return "—" }
+    int mm = sec / 60
+    int ss = sec % 60
+    string s2 = _str(ss)
+    if ss < 10 { s2 = "0" + s2 }
+    return _str(mm) + ":" + s2
+}
+
+// a 比 b 更适合保留：音质档位 → 文件更大 → 时长更长 → 目录更浅 → 有下载历史 → 文件名规范 → 路径字典序
+func dup_better(Dict a, Dict b): bool {
+    int ra = _int(a.get("rank", 0))
+    int rb = _int(b.get("rank", 0))
+    if ra != rb { return ra > rb }
+    int sa = _int(a.get("size", 0))
+    int sb = _int(b.get("size", 0))
+    if sa != sb { return sa > sb }
+    int da = _int(a.get("duration", 0))
+    int db = _int(b.get("duration", 0))
+    if da != db { return da > db }
+    int la = _int(a.get("depth", 0))
+    int lb = _int(b.get("depth", 0))
+    if la != lb { return la < lb }
+    bool ha = _is_true(a.get("inHistory", false))
+    bool hb = _is_true(b.get("inHistory", false))
+    if ha != hb { return ha }
+    bool na = _is_true(a.get("nameOk", false))
+    bool nb = _is_true(b.get("nameOk", false))
+    if na != nb { return na }
+    bool ca = _is_true(a.get("copyName", false))
+    bool cb = _is_true(b.get("copyName", false))
+    if ca != cb { return not ca }
+    return _str(a.get("path", "")) < _str(b.get("path", ""))
+}
+
+func dup_sort_best(Array[Dict] items) {
+    // 插入排序：把更优的换到前面
+    int i = 1
+    while i < items.len() {
+        Dict cur = items[i]
+        int j = i - 1
+        while j >= 0 and dup_better(cur, items[j]) {
+            items[j + 1] = items[j]
+            j = j - 1
+        }
+        items[j + 1] = cur
+        i = i + 1
+    }
+}
+
+func dup_group(string title, string artist, string id, string kind, string note, Array[Dict] items, string root, Dict[string, any] histSet): Dict {
+    Array[Dict] full = []
+    for items to it { full.add(it) }
+    dup_sort_best(full)
+    string keepP = ""
+    if full.len() > 0 { keepP = _str(full[0].get("path", "")) }
+    return {
+        id: id, kind: kind, title: title, artist: artist, note: note,
+        count: full.len(), keep: keepP, files: full
+    }
+}
+
+func dup_build_groups() {
+    Dict[string, any] rowByPath = {}
+    for gDup.rows to r { rowByPath[lib.lib_path(r)] = r }
+    Array[Array[string]] recs = hist.load()
+    Dict[string, any] histSet = {}
+    for recs to rc { histSet[hist.hpath(rc)] = true }
+    Array[string] ignored = dup_ignores_list()
+
+    // ---- 完全重复：大小相同 + 头尾指纹相同 ----
+    Array[Dict] exactOut = []
+    Dict[string, bool] inExact = {}
+    Dict[string, any] byFp = {}
+    Array[string] fpOrder = []
+    for gDup.fpPaths to p {
+        if not rowByPath.has(p) { continue }
+        if not gDup.fps.has(p) { continue }
+        string fp = _str(gDup.fps.get(p, ""))
+        if fp == "" { continue }
+        string szs = _str(_int(_row_get(rowByPath, p).get("size", 0)))
+        string key = szs + "|" + fp
+        if not byFp.has(key) {
+            byFp[key] = []
+            fpOrder.add(key)
+        }
+        var arrv = byFp.get(key, [])
+        if arrv is Array => a0 {
+            Array[Dict] cur = []
+            for a0 to x { if x is Dict => xd { cur.add(xd) } }
+            if rowByPath.has(p) {
+                var rv = rowByPath.get(p, [])
+                if rv is Array => ra0 {
+                    Array[string] rr = []
+                    for ra0 to x2 { rr.add(_str(x2)) }
+                    cur.add(dup_item(rr, gDup.root, histSet))
+                }
+            }
+            byFp[key] = cur
+        }
+    }
+    for fpOrder to key {
+        var gv = byFp.get(key, [])
+        if gv is Array => ga0 {
+            Array[Dict] members = []
+            for ga0 to x { if x is Dict => xd { members.add(xd) } }
+            if members.len() < 2 { continue }
+            string id = "exact:" + crypto.md5(key)
+            bool ign = false
+            for ignored to ig { if ig == id { ign = true; break } }
+            if ign { continue }
+            // 组标题：取首个成员
+            string gp = _str(members[0].get("path", ""))
+            string gtitle = ""
+            string gartist = ""
+            if rowByPath.has(gp) {
+                var rv0 = rowByPath.get(gp, [])
+                if rv0 is Array => ra1 {
+                    Array[string] rr0 = []
+                    for ra1 to x0 { rr0.add(_str(x0)) }
+                    gtitle = lib.lib_title(rr0)
+                    gartist = lib.lib_artist(rr0)
+                }
+            }
+            for members to m { inExact[_str(m.get("path", ""))] = true }
+            exactOut.add(dup_group(gtitle, gartist, id, "exact",
+                "文件内容完全相同（大小一致、头尾指纹一致）", members, gDup.root, histSet))
+        }
+    }
+
+    // ---- 疑似重复：歌名核心词相同 + 版本标签相同 + 歌手匹配 + 时长差 ≤ 5 秒 ----
+    Array[Dict] simOut = []
+    Dict[string, any] buckets = {}
+    Array[string] bOrder = []
+    for gDup.rows to r {
+        string p = lib.lib_path(r)
+        if inExact.has(p) { continue }
+        string ct = ms.core_title(lib.lib_title(r))
+        if ct == "" { continue }
+        Array[string] tags = ms.version_tags(lib.lib_title(r))
+        tags.sort()
+        string tagKey = ""
+        for tags to t {
+            if tagKey != "" { tagKey = tagKey + "," }
+            tagKey = tagKey + t
+        }
+        string bk = ct + "|" + tagKey
+        if not buckets.has(bk) {
+            buckets[bk] = []
+            bOrder.add(bk)
+        }
+        var bv = buckets.get(bk, [])
+        if bv is Array => ba0 {
+            Array[Array[string]] lst = []
+            for ba0 to x {
+                if x is Array => xr {
+                    Array[string] sr = []
+                    for xr to y { sr.add(_str(y)) }
+                    lst.add(sr)
+                }
+            }
+            lst.add(r)
+            buckets[bk] = lst
+        }
+    }
+    for bOrder to bk {
+        var bv2 = buckets.get(bk, [])
+        if bv2 is Array => ba2 {
+            Array[Array[string]] rows = []
+            for ba2 to x {
+                if x is Array => xr2 {
+                    Array[string] sr2 = []
+                    for xr2 to y2 { sr2.add(_str(y2)) }
+                    rows.add(sr2)
+                }
+            }
+            if rows.len() < 2 { continue }
+            // 贪心聚类：歌手匹配 + 时长差 ≤ 5
+            Array[int] owner = []
+            Array[Dict] clusters = []
+            for rows to rr {
+                string ti = lib.lib_title(rr)
+                string ai = lib.lib_artist(rr)
+                int di = lib.lib_dur(rr)
+                int hit = -1
+                int ci = 0
+                while ci < clusters.len() {
+                    string cti = _str(clusters[ci].get("title", ""))
+                    string cai = _str(clusters[ci].get("artist", ""))
+                    int cdi = _int(clusters[ci].get("dur", 0))
+                    bool am = ms.artist_match(ai, cai) or ms.artist_match(cti, ti)
+                    bool dm = true
+                    if di > 0 and cdi > 0 {
+                        int diff = di - cdi
+                        if diff < 0 { diff = -diff }
+                        if diff > 5 { dm = false }
+                    }
+                    if am and dm { hit = ci; break }
+                    ci = ci + 1
+                }
+                if hit < 0 {
+                    clusters.add({title: ti, artist: ai, dur: di, rows: []})
+                    hit = clusters.len() - 1
+                }
+                var hv = clusters[hit].get("rows", [])
+                if hv is Array => ha0 {
+                    Array[Array[string]] hrows = []
+                    for ha0 to x {
+                        if x is Array => xr3 {
+                            Array[string] sr3 = []
+                            for xr3 to y3 { sr3.add(_str(y3)) }
+                            hrows.add(sr3)
+                        }
+                    }
+                    hrows.add(rr)
+                    clusters[hit]["rows"] = hrows
+                }
+            }
+            for clusters to c {
+                var hv2 = c.get("rows", [])
+                if hv2 is Array => ha2 {
+                    Array[Array[string]] crs = []
+                    for ha2 to x {
+                        if x is Array => xr4 {
+                            Array[string] sr4 = []
+                            for xr4 to y4 { sr4.add(_str(y4)) }
+                            crs.add(sr4)
+                        }
+                    }
+                    if crs.len() < 2 { continue }
+                    Array[Dict] members = []
+                    for crs to rr2 { members.add(dup_item(rr2, gDup.root, histSet)) }
+                    string psg = ""
+                    for members to mm { psg = psg + "|" + _str(mm.get("path", "")) }
+                    string id = "sim:" + crypto.md5(psg)
+                    bool ign = false
+                    for ignored to ig { if ig == id { ign = true; break } }
+                    if ign { continue }
+                    string gtitle = _str(c.get("title", ""))
+                    string gartist = _str(c.get("artist", ""))
+                    simOut.add(dup_group(gtitle, gartist, id, "similar",
+                        "歌名/歌手一致，但文件名或音质不同", members, gDup.root, histSet))
+                }
+            }
+        }
+    }
+
+    gDup.exact = exactOut
+    gDup.similar = simOut
+    int ef = 0
+    for exactOut to g { ef = ef + _int(g.get("count", 0)) }
+    int sf = 0
+    for simOut to g { sf = sf + _int(g.get("count", 0)) }
+    gDup.exactFiles = ef
+    gDup.similarFiles = sf
+}
+
+// 从 rowByPath 中取出一行（返回空 Dict 兜底）
+func _row_get(Dict[string, any] m, string p): Dict {
+    if not m.has(p) { return {} }
+    var rv = m.get(p, [])
+    Dict[string, any] out = {}
+    if rv is Array => ra {
+        int sz = 0
+        for ra to x {
+            if sz == 5 { out["size"] = _int(x) }
+            if sz == 6 { out["dur"] = _int(x) }
+            sz = sz + 1
+        }
+    }
+    return out
+}
+
+func dup_step() {
+    if not gDup.active { return }
+    int t0 = _int(times.ms())
+    if gDup.stage == "scan" {
+        while gDup.scanPos < gDup.paths.len() {
+            string p = gDup.paths[gDup.scanPos]
+            Array[string] one = scan_probe(p)
+            if one.len() > 0 { gDup.rows.add(one) }
+            gDup.scanPos = gDup.scanPos + 1
+            gDup.done = gDup.done + 1
+            if _int(times.ms()) - t0 > 1200 { break }
+        }
+        if gDup.scanPos >= gDup.paths.len() {
+            // 挑出「大小相同」的候选才算指纹
+            Dict[string, any] cnt = {}
+            Array[string] szOrder = []
+            for gDup.rows to r {
+                Array[string] rr = []
+                for r to x { rr.add(_str(x)) }
+                string sk = _str(lib.lib_size(rr))
+                if not cnt.has(sk) { cnt[sk] = 0; szOrder.add(sk) }
+                cnt[sk] = _int(cnt.get(sk, 0)) + 1
+            }
+            Array[string] cand = []
+            for gDup.rows to r2 {
+                Array[string] rr2 = []
+                for r2 to x2 { rr2.add(_str(x2)) }
+                string sk2 = _str(lib.lib_size(rr2))
+                if _int(cnt.get(sk2, 0)) >= 2 {
+                    if lib.lib_size(rr2) > 0 { cand.add(lib.lib_path(rr2)) }
+                }
+            }
+            gDup.fpPaths = cand
+            gDup.fpPos = 0
+            gDup.stage = "fp"
+        }
+    }
+    eif gDup.stage == "fp" {
+        while gDup.fpPos < gDup.fpPaths.len() {
+            string p = gDup.fpPaths[gDup.fpPos]
+            int sz = file_size(p)
+            string fp = dup_fp(p, sz)
+            if fp != "" { gDup.fps[p] = fp }
+            gDup.fpPos = gDup.fpPos + 1
+            if _int(times.ms()) - t0 > 1200 { break }
+        }
+        if gDup.fpPos >= gDup.fpPaths.len() {
+            gDup.stage = "group"
+        }
+    }
+    if gDup.stage == "group" {
+        dup_build_groups()
+        gDup.stage = "done"
+        gDup.active = false
+        gDup.finished = true
+    }
+}
+
+export func dup_start(string rootPath): Dict {
+    if gDup.active { return {ok: false, error: "已有重复检测任务在进行中，请稍候"} }
+    int oi = roots.owner_of(rootPath)
+    if oi < 0 { return {ok: false, error: "该目录未在音乐库根目录中配置"} }
+    Array[string] paths = collect_paths(rootPath, roots.recursive_at(oi))
+    gDup.active = true
+    gDup.finished = false
+    gDup.error = ""
+    gDup.root = rootPath
+    gDup.stage = "scan"
+    gDup.total = paths.len()
+    gDup.done = 0
+    gDup.scanPos = 0
+    gDup.paths = paths
+    gDup.rows = []
+    gDup.fpPaths = []
+    gDup.fpPos = 0
+    gDup.fps = {}
+    gDup.exact = []
+    gDup.similar = []
+    gDup.exactFiles = 0
+    gDup.similarFiles = 0
+    if paths.len() == 0 {
+        gDup.active = false
+        gDup.finished = true
+        gDup.stage = "done"
+    }
+    return {ok: true, total: paths.len()}
+}
+
+export func dup_status(): Dict {
+    if gDup.active { dup_step() }
+    return {
+        ok: true, active: gDup.active, finished: gDup.finished, error: gDup.error,
+        root: gDup.root, stage: gDup.stage, total: gDup.total, done: gDup.done,
+        exact: gDup.exact, similar: gDup.similar,
+        exactFiles: gDup.exactFiles, similarFiles: gDup.similarFiles,
+        ignored: dup_ignores_list().len()
+    }
+}
+
+// 合并旁车（歌词 / 封面）到保留项，然后把其余文件移到回收站（来源=重复歌曲清理）
+export func dup_merge(string rootPath, string keepPath, Array[string] others): Dict {
+    int ri = roots.owner_of(rootPath)
+    if ri < 0 { return {ok: false, error: "根目录未配置"} }
+    if roots.readonly_at(ri) { return {ok: false, error: "该根目录为只读"} }
+    if not files.exists(keepPath) { return {ok: false, error: "保留的文件不存在：" + keepPath} }
+    int merged = 0
+    for others to p {
+        if p == keepPath { continue }
+        if not roots.is_within(p, rootPath) { continue }
+        if not files.exists(p) { continue }
+        // 歌词
+        string lk = side_lrc(keepPath)
+        string lo = side_lrc(p)
+        if lk == "" and lo != "" {
+            if copy_file(lo, lrc_path_of(keepPath)) { merged = merged + 1 }
+        }
+        // 封面
+        string ck = side_cover(keepPath)
+        string co = side_cover(p)
+        if ck == "" and co != "" {
+            string ext = dirs.extname(co).to_lower()
+            string dst = dirs.join(dirs.dirname(keepPath), stem_of(keepPath) + ext)
+            if copy_file(co, dst) { merged = merged + 1 }
+        }
+    }
+    Array[Dict] results = []
+    int okN = 0
+    for others to p2 {
+        if p2 == keepPath { continue }
+        if not roots.is_within(p2, rootPath) {
+            results.add({path: p2, ok: false, msg: "不在该音乐库目录内"})
+            continue
+        }
+        string t = recycle_move_src(rootPath, p2, "dup")
+        if t == "" {
+            results.add({path: p2, ok: false, msg: "移动失败（可能是回收站已有同名文件）"})
+        } else {
+            okN = okN + 1
+            results.add({path: p2, ok: true, msg: "已移到回收站"})
+        }
+    }
+    return {ok: true, mergedSidecars: merged, recycled: okN, results: results}
+}
+
+// 不合并旁车，直接回收（重复歌曲清理）
+export func dup_recycle(string rootPath, Array[string] paths): Dict {
+    int ri = roots.owner_of(rootPath)
+    if ri < 0 { return {ok: false, error: "根目录未配置"} }
+    if roots.readonly_at(ri) { return {ok: false, error: "该根目录为只读"} }
+    Array[Dict] results = []
+    int okN = 0
+    for paths to p {
+        if not roots.is_within(p, rootPath) {
+            results.add({path: p, ok: false, msg: "不在该音乐库目录内"})
+            continue
+        }
+        string t = recycle_move_src(rootPath, p, "dup")
+        if t == "" {
+            results.add({path: p, ok: false, msg: "移动失败（可能是回收站已有同名文件）"})
+        } else {
+            okN = okN + 1
+            results.add({path: p, ok: true, msg: "已移到回收站"})
+        }
+    }
+    return {ok: true, recycled: okN, results: results}
 }

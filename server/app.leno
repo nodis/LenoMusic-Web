@@ -501,13 +501,24 @@ func h_recycle_restore(Dict req): Dict {
     return http.json(r)
 }
 
+func h_recycle_purge(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能删除") }
+    Dict r = lib2.recycle_purge(root, _str(body.get("rel", "")))
+    return http.json(r)
+}
+
 func h_recycle_empty(Dict req): Dict {
     Dict body = req_json(req)
     string root = roots.clean_path(_str(body.get("root", "")))
     int ri = roots.owner_of(root)
     if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
     if roots.readonly_at(ri) { return bad("该根目录为只读，不能清空回收站") }
-    Dict r = lib2.recycle_empty(root)
+    string src = _str(body.get("source", ""))
+    Dict r = lib2.recycle_empty(root, src)
     return http.json(r)
 }
 
@@ -516,16 +527,18 @@ func h_organize_preview(Dict req): Dict {
     Dict body = req_json(req)
     string root = roots.clean_path(_str(body.get("root", "")))
     if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
-    return http.json(lib2.organize_start(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
-                                         bool_of(body.get("onlyHistory", true), true), "preview"))
+    return http.json(lib2.organize_start_sel(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
+                                             bool_of(body.get("onlyHistory", true), true), "preview",
+                                             str_list(body.get("paths", [])), _str(body.get("standard", ""))))
 }
 
 func h_organize_apply(Dict req): Dict {
     Dict body = req_json(req)
     string root = roots.clean_path(_str(body.get("root", "")))
     if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
-    return http.json(lib2.organize_start(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
-                                         bool_of(body.get("onlyHistory", true), true), "apply"))
+    return http.json(lib2.organize_start_sel(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
+                                             bool_of(body.get("onlyHistory", true), true), "apply",
+                                             str_list(body.get("paths", [])), _str(body.get("standard", ""))))
 }
 
 func h_organize_status(Dict req): Dict {
@@ -534,6 +547,125 @@ func h_organize_status(Dict req): Dict {
 
 func h_organize_undo(Dict req): Dict {
     return http.json(lib2.organize_undo())
+}
+
+func h_org_standards(Dict req): Dict {
+    return http.json(lib2.org_standards_list())
+}
+
+func h_org_standards_save(Dict req): Dict {
+    Dict body = req_json(req)
+    return http.json(lib2.org_standards_save(_str(body.get("name", "")), _str(body.get("pathTpl", "")),
+                                             _str(body.get("nameTpl", "")),
+                                             bool_of(body.get("onlyHistory", true), true)))
+}
+
+func h_org_standards_delete(Dict req): Dict {
+    Dict body = req_json(req)
+    return http.json(lib2.org_standards_delete(_str(body.get("id", ""))))
+}
+
+func h_org_ignores(Dict req): Dict {
+    return http.json({ok: true, items: lib2.org_ignores_list()})
+}
+
+func h_org_ignore(Dict req): Dict {
+    Dict body = req_json(req)
+    string action = _str(body.get("action", "add"))
+    if action == "clear" { return http.json(lib2.org_ignore_clear()) }
+    string path = _str(body.get("path", ""))
+    string target = _str(body.get("target", ""))
+    if path == "" { return bad("缺少 path") }
+    if action == "remove" { return http.json(lib2.org_ignore_remove(path, target)) }
+    return http.json(lib2.org_ignore_add(path, target))
+}
+
+// ==================== 重复歌曲检测 ====================
+func h_dup_start(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
+    return http.json(lib2.dup_start(root))
+}
+
+func h_dup_status(Dict req): Dict {
+    return http.json(lib2.dup_status())
+}
+
+func h_dup_ignores(Dict req): Dict {
+    return http.json({ok: true, items: lib2.dup_ignores_list()})
+}
+
+func h_dup_ignore(Dict req): Dict {
+    Dict body = req_json(req)
+    string action = _str(body.get("action", "add"))
+    if action == "clear" { return http.json(lib2.dup_ignore_clear()) }
+    string id = _str(body.get("id", ""))
+    if id == "" { return bad("缺少分组标识") }
+    if action == "remove" { return http.json(lib2.dup_ignore_remove(id)) }
+    return http.json(lib2.dup_ignore_add(id))
+}
+
+func h_dup_recycle(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能回收") }
+    Array[string] paths = str_list(body.get("paths", []))
+    if paths.len() == 0 { return bad("没有选择要回收的文件") }
+    return http.json(lib2.dup_recycle(root, paths))
+}
+
+func h_dup_merge(Dict req): Dict {
+    Dict body = req_json(req)
+    string root = roots.clean_path(_str(body.get("root", "")))
+    int ri = roots.owner_of(root)
+    if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
+    if roots.readonly_at(ri) { return bad("该根目录为只读，不能回收") }
+    string keep = _str(body.get("keep", ""))
+    if keep == "" { return bad("缺少保留曲目") }
+    return http.json(lib2.dup_merge(root, keep, str_list(body.get("others", []))))
+}
+
+// ==================== 日志 ====================
+func log_file_path(): string {
+    string pv = _env_or("TRIM_PKGVAR", "")
+    if pv != "" {
+        string p0 = dirs.join(pv, "lenomusic-web.log")
+        if files.exists(p0) { return p0 }
+    }
+    string p1 = dirs.join(st.data_dir(), "lenomusic-web.log")
+    if files.exists(p1) { return p1 }
+    string p2 = "lenomusic-web.log"
+    if files.exists(p2) { return p2 }
+    return ""
+}
+
+func h_log_tail(Dict req): Dict {
+    string p = log_file_path()
+    if p == "" { return http.json({ok: false, error: "未找到日志文件（飞牛版日志在应用数据目录 lenomusic-web.log）"}) }
+    int n = _int(http.query(req, "lines", "200"))
+    if n <= 0 { n = 200 }
+    if n > 2000 { n = 2000 }
+    string txt = ""
+    try { txt = files.read(p) } catch e { txt = "" }
+    if txt.len() > 262144 { txt = txt.slice(txt.len() - 262144, txt.len() - 1) }
+    Array[string] all = txt.split("\n")
+    Array[string] out = []
+    int st0 = all.len() - n
+    if st0 < 0 { st0 = 0 }
+    int i = st0
+    while i < all.len() { out.add(all[i]); i = i + 1 }
+    return http.json({ok: true, path: p, total: all.len(), lines: out})
+}
+
+func h_log_download(Dict req): Dict {
+    string p = log_file_path()
+    if p == "" { return http.jsonStatus(404, {ok: false, error: "未找到日志文件"}) }
+    string txt = ""
+    try { txt = files.read(p) } catch e { txt = "" }
+    return http.bytes(txt, "text/plain; charset=utf-8")
 }
 
 // ==================== 模板预览 ====================
@@ -840,10 +972,24 @@ func build_app(): Dict {
     rget(app, "/api/recycle", h_recycle_list)
     rpost(app, "/api/recycle/restore", h_recycle_restore)
     rpost(app, "/api/recycle/empty", h_recycle_empty)
+    rpost(app, "/api/recycle/purge", h_recycle_purge)
     rpost(app, "/api/organize/preview", h_organize_preview)
     rpost(app, "/api/organize/apply", h_organize_apply)
     rpost(app, "/api/organize/undo", h_organize_undo)
     rget(app, "/api/organize/status", h_organize_status)
+    rget(app, "/api/organize/standards", h_org_standards)
+    rpost(app, "/api/organize/standards/save", h_org_standards_save)
+    rpost(app, "/api/organize/standards/delete", h_org_standards_delete)
+    rget(app, "/api/organize/ignores", h_org_ignores)
+    rpost(app, "/api/organize/ignore", h_org_ignore)
+    rpost(app, "/api/dup/start", h_dup_start)
+    rget(app, "/api/dup/status", h_dup_status)
+    rpost(app, "/api/dup/ignore", h_dup_ignore)
+    rget(app, "/api/dup/ignores", h_dup_ignores)
+    rpost(app, "/api/dup/recycle", h_dup_recycle)
+    rpost(app, "/api/dup/merge", h_dup_merge)
+    rget(app, "/api/log/tail", h_log_tail)
+    rget(app, "/api/log/download", h_log_download)
     rget(app, "/api/template/preview", h_template_preview)
     rpost(app, "/api/library/complete/ctrl", h_library_complete_ctrl)
     rget(app, "/api/ignores", h_ignores_list)
