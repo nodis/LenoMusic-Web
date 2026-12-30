@@ -12,6 +12,7 @@ import "./state.leno" as st
 import "./auth.leno" as auth
 import "./roots.leno" as roots
 import "./lib2.leno" as lib2
+import "./imports.leno" as imps
 import "../core/dl_history.leno" as hist
 import "../core/import_list.leno" as il
 import "../core/import_row.leno" as ir
@@ -280,7 +281,7 @@ func h_file(Dict req): Dict {
 
 // ==================== 根目录 / 目录选择器 ====================
 func h_roots(Dict req): Dict {
-    return http.json({ok: true, roots: roots.list_dict(), places: roots.places()})
+    return http.json({ok: true, roots: roots.list_dict(), places: roots.places(), diag: roots.fnos_diag()})
 }
 
 func h_roots_add(Dict req): Dict {
@@ -332,7 +333,7 @@ func h_library_health(Dict req): Dict {
     int ri = roots.owner_of(root)
     if ri < 0 { return bad("该目录未在音乐库根目录中配置") }
     Dict r = lib2.health(root, roots.recursive_at(ri))
-    return http.json({ok: true, root: root, issues: r.get("issues", []), summary: r.get("summary", {}), scanned: r.get("scanned", 0)})
+    return http.json({ok: true, root: root, songs: r.get("songs", []), summary: r.get("summary", {}), scanned: r.get("scanned", 0), ignores: lib2.load_ignores()})
 }
 
 func h_library_dedupe(Dict req): Dict {
@@ -372,32 +373,90 @@ func h_library_complete(Dict req): Dict {
     Dict body = req_json(req)
     Array[string] paths = str_list(body.get("paths", []))
     if paths.len() == 0 { return bad("没有选择要补全的文件") }
-    if paths.len() > 200 { return bad("一次最多补全 200 个文件") }
     string mode = _str(body.get("mode", ""))
     if mode == "" { mode = st.complete_mode() }
-    // 校验每个文件所属根目录可写
     Array[string] okPaths = []
     for paths to p {
         int ri = roots.owner_of(p)
-        if ri < 0 {
-            return bad("文件不在已配置的根目录内：" + p)
-        }
-        if roots.readonly_at(ri) {
-            return bad("根目录为只读，不能补全：" + roots.path_at(ri))
-        }
+        if ri < 0 { return bad("文件不在已配置的根目录内：" + p) }
+        if roots.readonly_at(ri) { return bad("根目录为只读，不能补全：" + roots.path_at(ri)) }
         okPaths.add(p)
     }
-    bool started = lib2.start_complete(okPaths, mode)
-    if not started {
-        return http.json({ok: false, error: "已有补全任务在进行中，请稍候"})
-    }
-    return http.json({ok: true, total: okPaths.len(), mode: mode})
+    return http.json(lib2.start_complete(okPaths, mode))
 }
 
 func h_library_complete_status(Dict req): Dict {
     Dict s = lib2.comp_state()
     s["ok"] = true
     return http.json(s)
+}
+
+func h_library_complete_ctrl(Dict req): Dict {
+    Dict body = req_json(req)
+    string action = _str(body.get("action", ""))
+    Dict r = {ok: false, error: "未知操作"}
+    if action == "pause" { r = lib2.pause_complete() }
+    eif action == "resume" { r = lib2.resume_paused() }
+    eif action == "cancel" { r = lib2.cancel_complete() }
+    return http.json(r)
+}
+
+// ==================== 忽略列表 ====================
+func h_ignores_list(Dict req): Dict {
+    return http.json({ok: true, items: lib2.load_ignores()})
+}
+
+func h_ignore_add(Dict req): Dict {
+    Dict body = req_json(req)
+    string path = _str(body.get("path", ""))
+    string cat = _str(body.get("cat", ""))
+    if path == "" or cat == "" { return bad("缺少 path 或 cat") }
+    return http.json(lib2.add_ignore(path, cat, _str(body.get("reason", ""))))
+}
+
+func h_ignore_remove(Dict req): Dict {
+    Dict body = req_json(req)
+    return http.json(lib2.remove_ignore(_str(body.get("path", "")), _str(body.get("cat", ""))))
+}
+
+func h_ignores_clear(Dict req): Dict {
+    return http.json(lib2.clear_ignores())
+}
+
+// ==================== 歌曲信息补全（元数据） ====================
+func h_meta_preview(Dict req): Dict {
+    Dict body = req_json(req)
+    Array[string] paths = str_list(body.get("paths", []))
+    Array[string] srcs = str_list(body.get("srcs", []))
+    int limit = _int(body.get("limit", 5))
+    return http.json(lib2.meta_preview(paths, srcs, limit))
+}
+
+func h_meta_apply(Dict req): Dict {
+    Dict body = req_json(req)
+    return http.json(lib2.meta_apply(items_from(body)))
+}
+
+func h_meta_list(Dict req): Dict {
+    return http.json({ok: true, data: lib2.meta_load()})
+}
+
+func h_local_index(Dict req): Dict {
+    return http.json({ok: true, rows: lib2.local_index()})
+}
+
+// ==================== 试听 ====================
+func h_preview(Dict req): Dict {
+    string src = http.query(req, "src", "")
+    string id = http.query(req, "id", "")
+    string ext = http.query(req, "ext", "mp3")
+    if src == "" or id == "" { return bad("缺少 src 或 id") }
+    Dict r = lib2.preview_fetch(src, id, ext)
+    if not bool_of(r.get("ok", false), false) { return http.jsonStatus(400, {ok: false, error: _str(r.get("error", "试听失败"))}) }
+    string p = _str(r.get("path", ""))
+    string data = read_bytes_safe(p)
+    if data == "" { return http.jsonStatus(404, {ok: false, error: "试听文件不存在"}) }
+    return http.bytes(data, ctype_of(p))
 }
 
 // ==================== 回收站 ====================
@@ -487,7 +546,9 @@ func h_import_parse(Dict req): Dict {
     rows = il.dedupe(rows)
     Array[Dict] out = []
     for rows to r { out.add(import_row_dict(r)) }
-    return http.json({ok: true, rows: out})
+    bool reuse = bool_of(body.get("reuse", true), true)
+    Dict saved = imps.save_batch("导入 " + name + "（" + _str(out.len()) + " 首）", name, out, reuse)
+    return http.json({ok: true, rows: out, batchId: saved.get("id", ""), total: out.len()})
 }
 
 func h_import_link(Dict req): Dict {
@@ -498,7 +559,9 @@ func h_import_link(Dict req): Dict {
     if not pr.ok { return http.jsonStatus(400, {ok: false, error: pr.error}) }
     Array[Dict] out = []
     for pr.rows to r { out.add(import_row_dict(r)) }
-    return http.json({ok: true, name: pr.name, platform: pr.platform, rows: out})
+    bool reuse = bool_of(body.get("reuse", true), true)
+    Dict saved = imps.save_batch(pr.name, text, out, reuse)
+    return http.json({ok: true, name: pr.name, platform: pr.platform, rows: out, batchId: saved.get("id", ""), total: out.len()})
 }
 
 func h_import_match(Dict req): Dict {
@@ -546,6 +609,55 @@ func h_import_match(Dict req): Dict {
     return http.json({ok: true, rows: out})
 }
 
+
+// ==================== 导入历史 / 后台匹配 ====================
+func h_imports_list(Dict req): Dict {
+    return http.json({ok: true, batches: imps.list_summaries(), job: imps.job_state()})
+}
+
+func h_imports_get(Dict req): Dict {
+    string id = http.query(req, "id", "")
+    return http.json(imps.get_batch(id))
+}
+
+func h_imports_match(Dict req): Dict {
+    Dict body = req_json(req)
+    string id = _str(body.get("id", ""))
+    bool force = bool_of(body.get("force", false), false)
+    bool unmatchedOnly = bool_of(body.get("unmatchedOnly", false), false)
+    if id == "" { return bad("缺少批次 id") }
+    return http.json(imps.start_match(id, force, unmatchedOnly))
+}
+
+func h_imports_ctrl(Dict req): Dict {
+    Dict body = req_json(req)
+    string action = _str(body.get("action", "cancel"))
+    Dict r = {ok: false, error: "未知操作"}
+    if action == "cancel" { r = imps.cancel_match() }
+    eif action == "pause" { r = imps.pause_match() }
+    eif action == "resume" { r = imps.resume_match() }
+    return http.json(r)
+}
+
+func h_imports_delete(Dict req): Dict {
+    Dict body = req_json(req)
+    return http.json(imps.delete_batch(_str(body.get("id", ""))))
+}
+
+func h_imports_clear(Dict req): Dict {
+    return http.json(imps.clear_all())
+}
+
+func h_imports_update(Dict req): Dict {
+    Dict body = req_json(req)
+    string id = _str(body.get("id", ""))
+    int idx = _int(body.get("index", -1))
+    Dict patch = {}
+    var pv = body.get("patch", null)
+    if pv is Dict => pd { patch = pd }
+    return http.json(imps.update_row(id, idx, patch))
+}
+
 func h_template(Dict req): Dict {
     string kind = http.query(req, "kind", "csv")
     string t = il.template_csv()
@@ -563,8 +675,13 @@ func h_library_upgrade_preview(Dict req): Dict {
     string root = roots.clean_path(_str(body.get("root", "")))
     Array[string] paths = str_list(body.get("paths", []))
     Array[string] srcs = str_list(body.get("srcs", []))
-    int limit = _int(body.get("limit", 10))
-    return http.json(lib2.upgrade_preview(root, paths, srcs, limit))
+    int limit = _int(body.get("limit", 5))
+    if limit <= 0 or limit > 10 { limit = 5 }
+    return http.json(lib2.start_upgrade_preview(root, paths, srcs, limit))
+}
+
+func h_library_upgrade_preview_status(Dict req): Dict {
+    return http.json(lib2.upgrade_preview_state())
 }
 
 func h_library_upgrade_apply(Dict req): Dict {
@@ -618,11 +735,14 @@ func rpost(Dict app, string path, any fn) {
 func build_app(): Dict {
     auth.ensure()
     roots.ensure()
+    lib2.comp_resume_pending()
     var app = http.newApp()
     http.before(app, func(Dict req): any {
         st.poll()
         lib2.poll_complete()
         lib2.poll_upgrade()
+        lib2.poll_upgrade_preview()
+        imps.poll_imports()
         // 统一网关转发来的用户 UID（用于查询该用户的授权目录）
         string uidh = http.header(req, "x-trim-userid", "")
         if uidh != "" {
@@ -674,6 +794,7 @@ func build_app(): Dict {
     rpost(app, "/api/library/upgrade/preview", h_library_upgrade_preview)
     rpost(app, "/api/library/upgrade/apply", h_library_upgrade_apply)
     rget(app, "/api/library/upgrade/status", h_library_upgrade_status)
+    rget(app, "/api/library/upgrade/preview/status", h_library_upgrade_preview_status)
     rget(app, "/api/recycle", h_recycle_list)
     rpost(app, "/api/recycle/restore", h_recycle_restore)
     rpost(app, "/api/recycle/empty", h_recycle_empty)
@@ -681,6 +802,23 @@ func build_app(): Dict {
     rpost(app, "/api/organize/apply", h_organize_apply)
     rpost(app, "/api/organize/undo", h_organize_undo)
     rget(app, "/api/template/preview", h_template_preview)
+    rpost(app, "/api/library/complete/ctrl", h_library_complete_ctrl)
+    rget(app, "/api/ignores", h_ignores_list)
+    rpost(app, "/api/ignores/add", h_ignore_add)
+    rpost(app, "/api/ignores/remove", h_ignore_remove)
+    rpost(app, "/api/ignores/clear", h_ignores_clear)
+    rpost(app, "/api/meta/preview", h_meta_preview)
+    rpost(app, "/api/meta/apply", h_meta_apply)
+    rget(app, "/api/meta/list", h_meta_list)
+    rget(app, "/api/local/index", h_local_index)
+    rget(app, "/api/preview", h_preview)
+    rget(app, "/api/imports", h_imports_list)
+    rget(app, "/api/imports/get", h_imports_get)
+    rpost(app, "/api/imports/match", h_imports_match)
+    rpost(app, "/api/imports/ctrl", h_imports_ctrl)
+    rpost(app, "/api/imports/delete", h_imports_delete)
+    rpost(app, "/api/imports/clear", h_imports_clear)
+    rpost(app, "/api/imports/update", h_imports_update)
     rpost(app, "/api/import/parse", h_import_parse)
     rpost(app, "/api/import/link", h_import_link)
     rpost(app, "/api/import/match", h_import_match)

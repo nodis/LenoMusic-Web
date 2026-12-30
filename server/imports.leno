@@ -1,0 +1,588 @@
+// imports.leno — 导入歌单：批次历史 + 后台低速匹配（防风控）
+//
+// 存储：<data_dir>/imports.json
+//   {version:1, batches:[{id,name,source,time,status,rows:[{title,artist,album,duration,
+//       platform,platform_id,playlist,note,origin, top, cands:[...], pick, checked}], total}]}
+// 任务：一次只跑一个批次；按音源逐个请求，每请求之间 sleep(delayMs)（默认 2000ms）；
+//   关闭页面/离开应用不影响后台线程；应用重启后批次保留，可继续匹配。
+import dirs
+import files
+import strings
+import times
+import jsons
+import threads
+import "../core/import_match.leno" as im
+import "../core/import_row.leno" as ir
+import "./state.leno" as st
+
+// ==================== 后台匹配任务 ====================
+export struct ImportJob {
+    bool running = false
+    bool paused = false
+    string id = ""
+    int idx = 0
+    int total = 0
+    int done = 0
+    int matched = 0
+    string lastTitle = ""
+    int delayMs = 2000
+    Array[string] srcs = []
+    int limit = 8
+    Channel? ch = null
+    Channel? cmd = null
+    Thread? worker = null
+}
+
+export var gJob = new ImportJob()
+
+
+export func store_path(): string {
+    return dirs.join(st.data_dir(), "imports.json")
+}
+
+export func load_all(): Dict {
+    string p = store_path()
+    if not files.exists(p) { return {version: 1, batches: []} }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            var arr = d.get("batches", null)
+            if arr is Array => a0 { return d }
+        }
+    } catch e {
+        print("[warn] 读取 imports.json 失败\n")
+    }
+    return {version: 1, batches: []}
+}
+
+func save_all(Dict d) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(store_path(), d)
+    } catch e {
+        print("[warn] 写入 imports.json 失败\n")
+    }
+}
+
+func batch_index(Dict all, string id): int {
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        int i = 0
+        while i < a0.len() {
+            var b = a0[i]
+            if b is Dict => bd {
+                if _str(bd.get("id", "")) == id { return i }
+            }
+            i = i + 1
+        }
+    }
+    return -1
+}
+
+func norm_key(string title, string artist): string {
+    string t = title.trim().to_lower().replace(" ", "").replace("　", "")
+    string a = artist.trim().to_lower().replace(" ", "").replace("　", "")
+    return t + "|" + a
+}
+
+// 从历史批次里找同歌已匹配结果复用（返回 cands 数组）
+func find_history_cands(Dict all, string selfId, string title, string artist): Array[Dict] {
+    Array[Dict] out = []
+    string key = norm_key(title, artist)
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        for a0 to b0 {
+            if b0 is Dict => b {
+                if _str(b.get("id", "")) == selfId { continue }
+                var rs = b.get("rows", null)
+                if rs is Array => rarr {
+                    for rarr to r {
+                        if r is Dict => rd {
+                            if norm_key(_str(rd.get("title", "")), _str(rd.get("artist", ""))) != key { continue }
+                            var cs = rd.get("cands", null)
+                            if cs is Array => ca {
+                                if ca.len() > 0 {
+                                    for ca to c { if c is Dict => cd { out.add(cd) } }
+                                    if out.len() > 0 { return out }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+func batch_summary(Dict b): Dict {
+    Array[Dict] rows = []
+    var rs = b.get("rows", null)
+    if rs is Array => rarr {
+        for rarr to r { if r is Dict => rd { rows.add(rd) } }
+    }
+    int total = rows.len()
+    int matched = 0
+    int confirmed = 0
+    int downloaded = 0
+    int high = 0
+    for rows to r {
+        int top = _int(r.get("top", -1))
+        if top >= 0 { matched = matched + 1 }
+        if top >= 85 { high = high + 1 }
+        if _is_true(r.get("checked", false)) { confirmed = confirmed + 1 }
+        if _str(r.get("status", "")) == "downloaded" { downloaded = downloaded + 1 }
+    }
+    string status = _str(b.get("status", "draft"))
+    if status == "matching" and (not gJob.running or gJob.id != _str(b.get("id", ""))) {
+        status = "interrupted"
+    }
+    return {
+        id: _str(b.get("id", "")), name: _str(b.get("name", "")), source: _str(b.get("source", "")),
+        time: _str(b.get("time", "")), total: total, matched: matched, high: high, confirmed: confirmed,
+        downloaded: downloaded, status: status, running: (gJob.running and gJob.id == _str(b.get("id", ""))),
+        done: 0
+    }
+}
+
+export func list_summaries(): Array[Dict] {
+    Dict all = load_all()
+    Array[Dict] out = []
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        for a0 to b {
+            if b is Dict => bd { out.add(batch_summary(bd)) }
+        }
+    }
+    // 新的在前
+    Array[Dict] rev = []
+    int i = out.len() - 1
+    while i >= 0 {
+        rev.add(out[i])
+        i = i - 1
+    }
+    return rev
+}
+
+export func get_batch(string id): Dict {
+    Dict all = load_all()
+    int idx = batch_index(all, id)
+    if idx < 0 { return {ok: false, error: "批次不存在"} }
+    var arr = all.get("batches", null)
+    var b = null
+    if arr is Array => a0 { b = a0[idx] }
+    if b is Dict => bd {
+        Dict[string, any] res = {}
+        res["ok"] = true
+        res["id"] = _str(bd.get("id", ""))
+        for bd to k { res[k] = bd[k] }
+        res["running"] = (gJob.running and gJob.id == id)
+        res["jobDone"] = gJob.done
+        res["jobTotal"] = gJob.total
+        return res
+    }
+    return {ok: false, error: "批次不存在"}
+}
+
+// 保存新批次；reuse=true 时优先复用历史匹配结果
+export func save_batch(string name, string source, Array[Dict] rows, bool reuse): Dict {
+    Dict all = load_all()
+    string id = "imp" + _str(times.now()) + "_" + _str(_rand(1000, 9999))
+    Array[Dict] outRows = []
+    for rows to r {
+        Dict[string, any] one = {}
+        for r to k { one[k] = r[k] }
+        one["top"] = _int(one.get("top", -1))
+        if not one.has("cands") { one["cands"] = [] }
+        if not one.has("pick") { one["pick"] = 0 }
+        if not one.has("checked") { one["checked"] = false }
+        if reuse and _int(one.get("top", -1)) < 0 {
+            Array[Dict] hc = find_history_cands(all, id, _str(one.get("title", "")), _str(one.get("artist", "")))
+            if hc.len() > 0 {
+                one["cands"] = hc
+                one["top"] = _int(hc[0].get("pct", -1))
+                one["pick"] = 0
+                one["checked"] = (_int(one["top"]) >= 85)
+                one["reused"] = true
+            }
+        }
+        outRows.add(one)
+    }
+    var arr = all.get("batches", null)
+    Array[Dict] batches = []
+    if arr is Array => a0 {
+        for a0 to b { if b is Dict => bd { batches.add(bd) } }
+    }
+    batches.add({id: id, name: name, source: source, time: times.format(times.now(), "%Y-%m-%d %H:%M:%S"),
+                 status: "draft", rows: outRows, total: outRows.len()})
+    all["batches"] = batches
+    save_all(all)
+    return {ok: true, id: id, total: outRows.len(), batch: get_batch(id)}
+}
+
+export func delete_batch(string id): Dict {
+    if gJob.running and gJob.id == id { return {ok: false, error: "该批次正在匹配中，请先停止"} }
+    Dict all = load_all()
+    var arr = all.get("batches", null)
+    Array[Dict] keep = []
+    if arr is Array => a0 {
+        for a0 to b {
+            if b is Dict => bd {
+                if _str(bd.get("id", "")) == id { continue }
+                keep.add(bd)
+            }
+        }
+    }
+    all["batches"] = keep
+    save_all(all)
+    return {ok: true}
+}
+
+export func clear_all(): Dict {
+    if gJob.running { return {ok: false, error: "有匹配任务在进行中，请先停止"} }
+    save_all({version: 1, batches: []})
+    return {ok: true}
+}
+
+// 更新单个批次里的行（例如用户改选、勾选、下载状态）
+export func update_row(string id, int idx, Dict patch): Dict {
+    Dict all = load_all()
+    int bi = batch_index(all, id)
+    if bi < 0 { return {ok: false, error: "批次不存在"} }
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        var b = a0[bi]
+        if b is Dict => bd {
+            var rs = bd.get("rows", null)
+            if rs is Array => rarr {
+                if idx >= 0 and idx < rarr.len() {
+                    var row = rarr[idx]
+                    if row is Dict => rd {
+                        for patch to k { rd[k] = patch[k] }
+                    }
+                }
+            }
+        }
+    }
+    save_all(all)
+    return {ok: true}
+}
+
+func _is_true(any v): bool {
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    string s = _str(v).to_lower()
+    return s == "true" or s == "1"
+}
+
+func _rand(int lo, int hi): int {
+    int r = 0
+    try {
+        int now = times.now()
+        r = now % (hi - lo + 1)
+    } catch e {
+        r = 0
+    }
+    return lo + r
+}
+
+func wait_cmd(Channel cmd): string {
+    if cmd.try_receive() is string => s { return s }
+    return ""
+}
+
+func imp_worker(string id, Array[Dict] rows, Array[int] todo, Array[string] srcs, int limit, int delayMs, Channel ch, Channel cmd): int {
+    int n = 0
+    for todo to ri0 {
+        int ri = _int(ri0)
+        if ri < 0 or ri >= rows.len() { continue }
+        string title = _str(rows[ri].get("title", ""))
+        string artist = _str(rows[ri].get("artist", ""))
+        string album = _str(rows[ri].get("album", ""))
+        string dur = _str(rows[ri].get("duration", ""))
+        string kw = title
+        if artist != "" { kw = title + " " + artist }
+        Array[Array[string]] all = []
+        bool cancelled = false
+        for srcs to s0 {
+            string src = _str(s0)
+            // 检查控制命令
+            var c = cmd.try_receive()
+            while c != null {
+                string ck = _str(c)
+                if ck == "cancel" { cancelled = true }
+                eif ck == "pause" {
+                    try { ch.try_send(["paused", _str(ri), "0"]) } catch e { print("[warn] imp pause send\n") }
+                    bool resumed = false
+                    while not resumed {
+                        sleep(200)
+                        var c2 = cmd.try_receive()
+                        while c2 != null {
+                            string ck2 = _str(c2)
+                            if ck2 == "resume" { resumed = true }
+                            eif ck2 == "cancel" { cancelled = true; resumed = true }
+                            c2 = cmd.try_receive()
+                        }
+                    }
+                }
+                c = cmd.try_receive()
+            }
+            if cancelled { break }
+            try { ch.try_send(["src", _str(ri), src]) } catch e { print("[warn] imp src send\n") }
+            Array[Array[string]] cs = []
+            try { cs = im.search_keyword(kw, title, artist, [src], limit) } catch ex { cs = [] }
+            for cs to c2 { all.add(c2) }
+            if delayMs > 0 { sleep(delayMs) }
+        }
+        if cancelled {
+            try { ch.try_send(["cancelled", _str(ri)]) } catch e { print("[warn] imp cancel send\n") }
+            return 0
+        }
+        // 排序：匹配度降序
+        Array[Array[string]] sorted = []
+        for all to c3 {
+            int pos = sorted.len()
+            int i = 0
+            while i < sorted.len() {
+                if im.mr_pct(c3) > im.mr_pct(sorted[i]) {
+                    pos = i
+                    i = sorted.len()
+                } else {
+                    i = i + 1
+                }
+            }
+            sorted.insert(pos, c3)
+        }
+        Array[Dict] cands = []
+        int k = 0
+        for sorted to c4 {
+            if k >= 12 { break }
+            cands.add({
+                pct: im.mr_pct(c4), src: im.mr_src(c4), id: im.mr_id(c4), name: im.mr_name(c4),
+                artist: im.mr_artist(c4), album: im.mr_album(c4), duration: im.mr_duration(c4),
+                ext: im.mr_ext(c4), sizetext: im.mr_sizetext(c4), bytes: im.mr_bytes(c4),
+                url: im.mr_url(c4), cover: im.mr_cover(c4)
+            })
+            k = k + 1
+        }
+        try { ch.try_send(["row", _str(ri), _str(cands.len()), ""]) } catch e { print("[warn] imp row send\n") }
+        // 用一行一个小包传 cands：先发索引，再从共享存储写结果？thread 不能安全共享
+        // 这里直接把 cands 作为消息的第 4 个元素发送
+        try { ch.try_send(["cands", _str(ri), cands]) } catch e2 { print("[warn] imp cands send\n") }
+        n = n + 1
+    }
+    try { ch.try_send(["done", "0", "0"]) } catch e { print("[warn] imp done send\n") }
+    return n
+}
+
+export func start_match(string id, bool force, bool unmatchedOnly): Dict {
+    if gJob.running { return {ok: false, error: "已有导入批次在匹配中，请稍候或先停止"} }
+    Dict all = load_all()
+    int bi = batch_index(all, id)
+    if bi < 0 { return {ok: false, error: "批次不存在"} }
+    var arr = all.get("batches", null)
+    var bv = null
+    Dict b = {}
+    if arr is Array => a0 { bv = a0[bi] }
+    if bv is Dict => bd0 { b = bd0 }
+    if b.len() == 0 { return {ok: false, error: "批次数据异常"} }
+    Array[Dict] rows = []
+    var rs = b.get("rows", null)
+    if rs is Array => rarr {
+        for rarr to r { if r is Dict => rd { rows.add(rd) } }
+    }
+    Array[int] todo = []
+    int i = 0
+    while i < rows.len() {
+        bool already = _int(rows[i].get("top", -1)) >= 0 and (not force)
+        if not already {
+            if not (unmatchedOnly and _int(rows[i].get("top", -1)) >= 0) {
+                todo.add(i)
+            }
+        }
+        i = i + 1
+    }
+    if todo.len() == 0 { return {ok: true, started: false, total: 0, msg: "所有行都已有匹配结果"} }
+    // 强制匹配时清空旧结果并落盘，避免中断后旧结果残留
+    if force {
+        for todo to t0 {
+            int ti = _int(t0)
+            rows[ti]["top"] = -1
+            rows[ti]["cands"] = []
+            rows[ti]["pick"] = 0
+            rows[ti]["checked"] = false
+        }
+        save_rows(id, rows)
+    }
+    Array[string] srcList = []
+    var sv = st.settings_dict().get("importSrcs", null)
+    if sv is Array => sa {
+        for sa to x { srcList.add(_str(x)) }
+    }
+    if srcList.len() == 0 { srcList = ["netease", "qq", "kugou", "kuwo"] }
+    int limit = _int(st.settings_dict().get("importLimit", 8))
+    if limit <= 0 { limit = 8 }
+    int delayMs = st.import_delay_ms()
+    b["status"] = "matching"
+    set_batch_status(id, "matching")
+    gJob.running = true
+    gJob.paused = false
+    gJob.id = id
+    gJob.total = todo.len()
+    gJob.done = 0
+    gJob.lastTitle = ""
+    gJob.delayMs = delayMs
+    gJob.srcs = srcList
+    gJob.limit = limit
+    gJob.ch = threads.channel(4096)
+    gJob.cmd = threads.channel(64)
+    gJob.worker = threads.start(imp_worker, id, rows, todo, srcList, limit, delayMs, gJob.ch, gJob.cmd)
+    return {ok: true, started: true, total: todo.len(), delayMs: delayMs}
+}
+
+func save_rows(string id, Array[Dict] rows) {
+    Dict all = load_all()
+    int bi = batch_index(all, id)
+    if bi < 0 { return }
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        var bv = a0[bi]
+        if bv is Dict => bd {
+            Dict[string, any] nu = {}
+            for bd to k { nu[k] = bd[k] }
+            nu["rows"] = rows
+            nu["total"] = rows.len()
+            a0[bi] = nu
+            all["batches"] = a0
+            save_all(all)
+        }
+    }
+}
+
+func set_batch_status(string id, string status) {
+    Dict all = load_all()
+    int bi = batch_index(all, id)
+    if bi < 0 { return }
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        var bv = a0[bi]
+        if bv is Dict => bd {
+            bd["status"] = status
+            a0[bi] = bd
+            all["batches"] = a0
+            save_all(all)
+        }
+    }
+}
+
+func apply_cands(string id, int ri, Array[Dict] cands) {
+    Dict all = load_all()
+    int bi = batch_index(all, id)
+    if bi < 0 { return }
+    var arr = all.get("batches", null)
+    if arr is Array => a0 {
+        var bv = a0[bi]
+        if bv is Dict => bd {
+            var rs = bd.get("rows", null)
+            if rs is Array => rarr {
+                if ri >= 0 and ri < rarr.len() {
+                    var row = rarr[ri]
+                    if row is Dict => rd {
+                        Dict[string, any] nu = {}
+                        for rd to k { nu[k] = rd[k] }
+                        nu["cands"] = cands
+                        int top = -1
+                        if cands.len() > 0 { top = _int(cands[0].get("pct", -1)) }
+                        nu["top"] = top
+                        nu["pick"] = 0
+                        nu["checked"] = (top >= 85)
+                        nu["reused"] = false
+                        rarr[ri] = nu
+                        bd["rows"] = rarr
+                        a0[bi] = bd
+                        all["batches"] = a0
+                        save_all(all)
+                    }
+                }
+            }
+        }
+    }
+}
+
+export func poll_imports() {
+    if gJob.ch is Channel => ch {
+        var m = ch.try_receive()
+        int n = 0
+        while m != null and n < 2000 {
+            if m is Array => mv {
+                string kind = _str(mv[0])
+                if kind == "src" {
+                    gJob.idx = _int(mv[1])
+                    gJob.lastTitle = ""
+                } eif kind == "cands" {
+                    int ri = _int(mv[1])
+                    Array[Dict] cands = []
+                    var cv = mv[2]
+                    if cv is Array => ca {
+                        for ca to x { if x is Dict => cd { cands.add(cd) } }
+                    }
+                    apply_cands(gJob.id, ri, cands)
+                    int top = -1
+                    if cands.len() > 0 { top = _int(cands[0].get("pct", -1)) }
+                    gJob.done = gJob.done + 1
+                    if top >= 85 { gJob.matched = gJob.matched + 1 }
+                } eif kind == "paused" {
+                    gJob.paused = true
+                } eif kind == "resumed" {
+                    gJob.paused = false
+                } eif kind == "cancelled" {
+                    gJob.paused = false
+                    set_batch_status(gJob.id, "paused")
+                } eif kind == "done" {
+                    set_batch_status(gJob.id, "done")
+                }
+            }
+            m = ch.try_receive()
+            n = n + 1
+        }
+    }
+    if gJob.running and gJob.worker is Thread => t {
+        if t.state() != "running" {
+            try { t.join() } catch e { print("[warn] import worker: " + _str(e) + "\n") }
+            gJob.running = false
+            gJob.worker = null
+            gJob.ch = null
+            gJob.cmd = null
+            gJob.paused = false
+        }
+    }
+}
+
+export func cancel_match(): Dict {
+    if not gJob.running { return {ok: false, error: "没有正在进行的匹配任务"} }
+    if gJob.cmd is Channel => cmd {
+        try { cmd.try_send("cancel") } catch e { return {ok: false, error: "发送取消失败"} }
+    }
+    return {ok: true}
+}
+
+export func pause_match(): Dict {
+    if not gJob.running { return {ok: false, error: "没有正在进行的匹配任务"} }
+    if gJob.cmd is Channel => cmd {
+        try { cmd.try_send("pause") } catch e { return {ok: false, error: "发送暂停失败"} }
+    }
+    return {ok: true}
+}
+
+export func resume_match(): Dict {
+    if not gJob.running { return {ok: false, error: "没有正在进行的匹配任务"} }
+    if gJob.cmd is Channel => cmd {
+        try { cmd.try_send("resume") } catch e { return {ok: false, error: "发送继续失败"} }
+    }
+    return {ok: true}
+}
+
+export func job_state(): Dict {
+    return {running: gJob.running, paused: gJob.paused, id: gJob.id, idx: gJob.idx, total: gJob.total,
+            done: gJob.done, matched: gJob.matched, delayMs: gJob.delayMs}
+}

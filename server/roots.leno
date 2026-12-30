@@ -267,32 +267,72 @@ func fnos_mode(): bool {
 }
 
 // 飞牛：通过开放 API 查询管理员共享授权 + 当前用户授权目录
-func fnos_folders(): Array[string] {
+// 返回 {paths: [...], diag: {mode, uid, shared:{code,msg,count}, user:{code,msg,count}, err}}
+export func fnos_query(): Dict {
     Array[string] out = []
+    Dict diag = {mode: "fnos", uid: gUid, shared: {code: -1, msg: "未查询", count: 0}, user: {code: -1, msg: "未查询", count: 0}, err: ""}
     string bridge = _env_or("LENOMUSIC_BRIDGE", "")
-    if bridge == "" { return out }
+    if bridge == "" {
+        diag["err"] = "未设置 LENOMUSIC_BRIDGE"
+        return {paths: out, diag: diag}
+    }
     try {
         var r = sys.exec("\"" + bridge + "\" folders lenomusic-web " + _str(gUid) + " 2>/dev/null", 5000)
         string o = _str(r.get("out", ""))
+        int idx = 0
         for o.split("\n") to line0 {
             string ln = _str(line0).trim()
             if ln == "" { continue }
+            string label = "shared"
+            if idx == 1 { label = "user" }
+            idx = idx + 1
             try {
                 var v = jsons.decode(ln)
                 if v is Dict => d {
-                    var arr = d.get("data", [])
-                    if arr is Array => a0 {
-                        for a0 to x { add_unique(out, _str(x)) }
+                    int code = _int(d.get("code", -1))
+                    string msg = _str(d.get("msg", ""))
+                    Array[string] found = []
+                    var dd = d.get("data", null)
+                    if dd is Dict => dm {
+                        var ps = dm.get("paths", [])
+                        if ps is Array => a0 {
+                            for a0 to x { found.add(_str(x)) }
+                        }
+                    } eif dd is Array => a1 {
+                        for a1 to x2 { found.add(_str(x2)) }
                     }
+                    for found to f0 { add_unique(out, f0) }
+                    Dict info = {code: code, msg: msg, count: found.len()}
+                    if label == "shared" { diag["shared"] = info } else { diag["user"] = info }
                 }
             } catch e {
+                diag["err"] = "解析失败：" + _str(e)
                 print("[warn] 解析飞牛授权目录失败\n")
             }
         }
     } catch e {
-        return out
+        diag["err"] = "执行桥接失败：" + _str(e)
+        return {paths: out, diag: diag}
+    }
+    return {paths: out, diag: diag}
+}
+
+func fnos_folders(): Array[string] {
+    Dict q = fnos_query()
+    Array[string] out = []
+    var ps = q.get("paths", [])
+    if ps is Array => a0 {
+        for a0 to x { out.add(_str(x)) }
     }
     return out
+}
+
+export func fnos_diag(): Dict {
+    if fnos_mode() {
+        Dict q = fnos_query()
+        return q.get("diag", {})
+    }
+    return {mode: "docker", uid: 0, shared: {code: 0, msg: "Docker 模式不查询授权接口", count: 0}, user: {code: 0, msg: "", count: 0}, err: ""}
 }
 
 // Docker：只列出挂载进来的卷（不列系统目录）

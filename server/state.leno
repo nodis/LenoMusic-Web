@@ -21,7 +21,7 @@ import "../core/import_list.leno" as il
 import "../core/match_score.leno" as ms
 import "../core/name_template.leno" as ntpl
 
-export const string APP_VERSION = "0.2.1"
+export const string APP_VERSION = "0.2.2"
 
 // 任务行下标
 export const int T_ID = 0
@@ -93,7 +93,8 @@ export func settings_dict(): Dict {
         conflict: s.conflict,
         importSrcs: s.importSrcs,
         importLimit: s.importLimit,
-        completeMode: complete_mode()
+        completeMode: complete_mode(),
+        importDelayMs: import_delay_ms()
     }
 }
 
@@ -132,6 +133,7 @@ export func save_settings(Dict d): bool {
         s.sourcesSet = true
     }
     if d.has("completeMode") { set_complete_mode(_str(d.get("completeMode", "sidecar"))) }
+    if d.has("importDelayMs") { set_import_delay_ms(_int(d.get("importDelayMs", 2000))) }
     if d.has("importSrcs") {
         var arr2 = d.get("importSrcs", [])
         Array[string] list2 = []
@@ -156,30 +158,62 @@ export func web_settings_path(): string {
     return dirs.join(data_dir(), "web.json")
 }
 
-export func complete_mode(): string {
+func web_read(): Dict[string, any] {
     string p = web_settings_path()
-    if not files.exists(p) { return "sidecar" }
+    if not files.exists(p) { return {} }
     try {
         var v = jsons.read_file(p)
-        if v is Dict => d {
-            string m = _str(d.get("completeMode", "sidecar"))
-            if m == "sidecar" or m == "sidecar+embed" or m == "embed" { return m }
+        if v is Dict => d0 {
+            Dict[string, any] d = {}
+            for d0 to k { d[k] = d0[k] }
+            return d
         }
     } catch e {
-        return "sidecar"
+        print("[warn] 读取 web.json 失败\n")
     }
+    return {}
+}
+
+func web_write(Dict[string, any] d) {
+    try {
+        dirs.mkdir_p(data_dir())
+        jsons.write_file(web_settings_path(), d)
+    } catch e {
+        print("[warn] 写入 web.json 失败\n")
+    }
+}
+
+export func complete_mode(): string {
+    Dict[string, any] d = web_read()
+    string m = _str(d.get("completeMode", "sidecar"))
+    if m == "sidecar" or m == "sidecar+embed" or m == "embed" { return m }
     return "sidecar"
 }
 
 export func set_complete_mode(string m): bool {
     if m != "sidecar" and m != "sidecar+embed" and m != "embed" { return false }
-    try {
-        dirs.mkdir_p(data_dir())
-        jsons.write_file(web_settings_path(), {version: 1, completeMode: m})
-        return true
-    } catch e {
-        return false
-    }
+    Dict[string, any] d = web_read()
+    d["completeMode"] = m
+    web_write(d)
+    return true
+}
+
+// 导入匹配每请求间隔（毫秒），默认 2000（稳妥，防风控）
+export func import_delay_ms(): int {
+    Dict[string, any] d = web_read()
+    int v = _int(d.get("importDelayMs", 2000))
+    if v < 500 { v = 500 }
+    if v > 10000 { v = 10000 }
+    return v
+}
+
+export func set_import_delay_ms(int ms): bool {
+    if ms < 500 { ms = 500 }
+    if ms > 10000 { ms = 10000 }
+    Dict[string, any] d = web_read()
+    d["importDelayMs"] = ms
+    web_write(d)
+    return true
 }
 
 // ==================== 搜索 ====================
@@ -197,6 +231,38 @@ export func search_rows(string kw, Array[string] srcs, int limit): Array[Array[s
             rows = []
         }
         for rows to r { out.add(r) }
+    }
+    // 阶段 B：QQ / 酷狗搜索不带体积与格式，补一次（按音源轮流、每源最多 3 条、限时 5 秒）
+    if out.len() > 0 {
+        // 每源取前若干条缺体积的行，按音源轮转
+        Dict[string, Array[Array[string]]] bySrc = {}
+        for out to r {
+            if srow.rowbytes(r) > 0 { continue }
+            string sr = srow.rowsrc(r)
+            Array[Array[string]] arr = []
+            if bySrc.has(sr) { arr = bySrc[sr] }
+            int lim = 2
+            if sr == "netease" { lim = 0 }
+            if arr.len() < lim { arr.add(r) }
+            bySrc[sr] = arr
+        }
+        Array[Array[string]] need = []
+        Array[string] srcKeys = []
+        for out to r { string sr = srow.rowsrc(r); bool has = false; for srcKeys to k0 { if k0 == sr { has = true } }; if not has { srcKeys.add(sr) } }
+        int round = 0
+        while round < 3 {
+            for srcKeys to sk {
+                string sr = _str(sk)
+                if bySrc.has(sr) {
+                    Array[Array[string]] arr = bySrc[sr]
+                    if round < arr.len() { need.add(arr[round]) }
+                }
+            }
+            round = round + 1
+        }
+        if need.len() > 0 {
+            try { need = eng.probe_rows_budget(need, 1500) } catch e { print("[warn] 搜索补全体积失败\n") }
+        }
     }
     return out
 }

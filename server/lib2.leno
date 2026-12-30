@@ -13,6 +13,11 @@ import "../core/library.leno" as lib
 import "../core/dl_history.leno" as hist
 import "../core/name_template.leno" as ntpl
 import "../core/import_match.leno" as im
+import "../core/songrow.leno" as srow
+import "../core/match_score.leno" as ms
+import "WebNet" as net
+use net.(Response)
+import "../core/dl_engine.leno" as eng
 import "./state.leno" as st
 import "./roots.leno" as roots
 
@@ -126,9 +131,77 @@ export func scan(string rootPath, bool recursive, bool withHistory): Array[Array
 
 // ==================== 体检 ====================
 // 返回 [{path, song, cat, level, issue, detail, fixable}]
+// ==================== 忽略列表 ====================
+func ignore_path(): string {
+    return dirs.join(st.data_dir(), "ignores.json")
+}
+
+export func load_ignores(): Array[Dict] {
+    Array[Dict] out = []
+    string p = ignore_path()
+    if not files.exists(p) { return out }
+    try {
+        var v = jsons.read_file(p)
+        if v is Dict => d {
+            var arr = d.get("items", [])
+            if arr is Array => a0 {
+                for a0 to x { if x is Dict => xd { out.add(xd) } }
+            }
+        }
+    } catch e {
+        return out
+    }
+    return out
+}
+
+func save_ignores(Array[Dict] items) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(ignore_path(), {version: 1, items: items})
+    } catch e {
+        print("[warn] 写入 ignores.json 失败：\n")
+    }
+}
+
+export func add_ignore(string path, string cat, string reason): Dict {
+    Array[Dict] items = load_ignores()
+    for items to it {
+        if _str(it.get("path", "")) == path and _str(it.get("cat", "")) == cat {
+            return {ok: true}
+        }
+    }
+    items.add({path: path, cat: cat, reason: reason, time: times.format(times.now(), "%Y-%m-%d %H:%M:%S")})
+    save_ignores(items)
+    return {ok: true}
+}
+
+export func remove_ignore(string path, string cat): Dict {
+    Array[Dict] keep = []
+    for load_ignores() to it {
+        if _str(it.get("path", "")) == path and _str(it.get("cat", "")) == cat { continue }
+        keep.add(it)
+    }
+    save_ignores(keep)
+    return {ok: true}
+}
+
+export func clear_ignores(): Dict {
+    save_ignores([])
+    return {ok: true}
+}
+
+func ignore_key_of(Array[Dict] items): Dict[string, bool] {
+    Dict[string, bool] m = {}
+    for items to it {
+        m[_str(it.get("path", "")) + "|" + _str(it.get("cat", ""))] = true
+    }
+    return m
+}
+
+// ==================== 体检（按歌曲聚合） ====================
 export func health(string rootPath, bool recursive): Dict {
     Array[Array[string]] rows = scan(rootPath, recursive, true)
-    // 分组计数
+    Dict[string, bool] ig = ignore_key_of(load_ignores())
     Dict[string, int] cnts = {}
     int z = 0
     while z < rows.len() {
@@ -138,8 +211,10 @@ export func health(string rootPath, bool recursive): Dict {
         }
         z = z + 1
     }
-    Array[Dict] issues = []
-    Dict[string, int] summary = {audio: 0, lyric: 0, cover: 0, tag: 0, dup: 0}
+    Array[Dict] songs = []
+    Dict[string, int] byCat = {audio: 0, lyric: 0, cover: 0, tag: 0, dup: 0}
+    int songsWithIssue = 0
+    int issueTotal = 0
     int i = 0
     while i < rows.len() {
         Array[string] r = rows[i]
@@ -155,56 +230,51 @@ export func health(string rootPath, bool recursive): Dict {
         bool hasCov = cov != ""
         bool embLrc = tg.ok and tg.lyric.trim() != ""
         bool embCov = tg.ok and tg.picBytes > 0
+        Array[Dict] issues = []
+        string level = "提示"
 
         // ---- 音频质量 ----
         if sz > 0 and sz < 102400 {
-            issues.add({path: p, song: song, cat: "audio", level: "建议", issue: "文件过小（可能损坏）", detail: "只有 " + strings.fmt_size(sz), fixable: false})
-            summary["audio"] = summary["audio"] + 1
+            issues.add({cat: "audio", level: "建议", issue: "文件过小（可能损坏）", detail: "只有 " + strings.fmt_size(sz), fixable: false})
+            level = "建议"
         }
         if dur <= 0 {
-            issues.add({path: p, song: song, cat: "audio", level: "提示", issue: "无法读取时长", detail: "标签或文件可能损坏", fixable: false})
-            summary["audio"] = summary["audio"] + 1
+            issues.add({cat: "audio", level: "提示", issue: "无法读取时长", detail: "标签或文件可能损坏", fixable: false})
         } eif dur < 20 {
-            issues.add({path: p, song: song, cat: "audio", level: "建议", issue: "时长异常", detail: "只有 " + _str(dur) + " 秒", fixable: false})
-            summary["audio"] = summary["audio"] + 1
+            issues.add({cat: "audio", level: "建议", issue: "时长异常", detail: "只有 " + _str(dur) + " 秒", fixable: false})
+            level = "建议"
         }
         if rank == 0 {
-            issues.add({path: p, song: song, cat: "audio", level: "提示", issue: "音质未知", detail: "无法判断码率", fixable: false})
-            summary["audio"] = summary["audio"] + 1
+            issues.add({cat: "audio", level: "提示", issue: "音质未知", detail: "无法判断码率", fixable: false})
         } eif rank <= 2 {
-            issues.add({path: p, song: song, cat: "audio", level: "建议", issue: "音质偏低", detail: lib.lib_qname(r) + "，可尝试升级", fixable: false})
-            summary["audio"] = summary["audio"] + 1
+            issues.add({cat: "audio", level: "建议", issue: "音质偏低", detail: lib.lib_qname(r) + "，可尝试升级", fixable: false})
+            level = "建议"
         }
 
         // ---- 歌词 ----
         if not hasLrc and not embLrc {
-            issues.add({path: p, song: song, cat: "lyric", level: "建议", issue: "缺失歌词", detail: "旁车与内嵌都没有", fixable: true})
-            summary["lyric"] = summary["lyric"] + 1
+            issues.add({cat: "lyric", level: "建议", issue: "缺失歌词", detail: "旁车与内嵌都没有", fixable: true})
+            level = "建议"
         } eif hasLrc and not embLrc {
             string text = ""
             try { text = files.read(lrc) } catch e { text = "" }
             if text.trim() == "" {
-                issues.add({path: p, song: song, cat: "lyric", level: "建议", issue: "歌词文件为空", detail: lrc, fixable: true})
-                summary["lyric"] = summary["lyric"] + 1
+                issues.add({cat: "lyric", level: "建议", issue: "歌词文件为空", detail: lrc, fixable: true})
+                level = "建议"
             } eif text.find("[") < 0 {
-                issues.add({path: p, song: song, cat: "lyric", level: "提示", issue: "歌词无时间轴", detail: "纯文本歌词，无法滚动", fixable: true})
-                summary["lyric"] = summary["lyric"] + 1
+                issues.add({cat: "lyric", level: "提示", issue: "歌词无时间轴", detail: "纯文本歌词，无法滚动", fixable: true})
             }
         } eif not hasLrc and embLrc {
-            issues.add({path: p, song: song, cat: "lyric", level: "提示", issue: "已内嵌歌词（无旁车）", detail: "可提取为 .lrc 旁车", fixable: true})
-            summary["lyric"] = summary["lyric"] + 1
+            issues.add({cat: "lyric", level: "提示", issue: "仅内嵌歌词（无旁车）", detail: "可提取为 .lrc 旁车", fixable: true})
         }
 
         // ---- 封面 ----
         if not hasCov and not embCov {
-            issues.add({path: p, song: song, cat: "cover", level: "提示", issue: "缺失封面", detail: "旁车与内嵌都没有", fixable: true})
-            summary["cover"] = summary["cover"] + 1
+            issues.add({cat: "cover", level: "提示", issue: "缺失封面", detail: "旁车与内嵌都没有", fixable: true})
         } eif hasCov and file_size(cov) < 4096 {
-            issues.add({path: p, song: song, cat: "cover", level: "提示", issue: "封面文件过小", detail: "可能已损坏，建议重新补全", fixable: true})
-            summary["cover"] = summary["cover"] + 1
+            issues.add({cat: "cover", level: "提示", issue: "封面损坏", detail: "文件过小，建议重新补全", fixable: true})
         } eif not hasCov and embCov {
-            issues.add({path: p, song: song, cat: "cover", level: "提示", issue: "已内嵌封面（无旁车）", detail: "可提取为 .jpg 旁车", fixable: true})
-            summary["cover"] = summary["cover"] + 1
+            issues.add({cat: "cover", level: "提示", issue: "仅内嵌封面（无旁车）", detail: "可提取为 .jpg 旁车", fixable: true})
         }
 
         // ---- 标签 ----
@@ -215,12 +285,10 @@ export func health(string rootPath, bool recursive): Dict {
                 if miss != "" { miss = miss + " / " }
                 miss = miss + "歌手"
             }
-            issues.add({path: p, song: song, cat: "tag", level: "提示", issue: "标签缺失", detail: "缺少：" + miss, fixable: false})
-            summary["tag"] = summary["tag"] + 1
+            issues.add({cat: "tag", level: "提示", issue: "标签缺失", detail: "缺少：" + miss, fixable: true})
         }
         if lib.lib_album(r) == "" {
-            issues.add({path: p, song: song, cat: "tag", level: "提示", issue: "缺少专辑信息", detail: "可补全标签或忽略", fixable: false})
-            summary["tag"] = summary["tag"] + 1
+            issues.add({cat: "tag", level: "提示", issue: "缺少专辑信息", detail: "可补全歌曲信息或忽略", fixable: true})
         }
 
         // ---- 重复 ----
@@ -229,15 +297,47 @@ export func health(string rootPath, bool recursive): Dict {
         if key != "" and cnts.has(key) { cnt = cnts[key] }
         if cnt > 1 {
             if lib.lib_keep(r) {
-                issues.add({path: p, song: song, cat: "dup", level: "提示", issue: "重复组（保留项）", detail: "同曲共 " + _str(cnt) + " 个文件，这个音质最好", fixable: false})
+                issues.add({cat: "dup", level: "提示", issue: "重复组（保留项）", detail: "同曲共 " + _str(cnt) + " 个文件，这个音质最好", fixable: false})
             } else {
-                issues.add({path: p, song: song, cat: "dup", level: "建议", issue: "重复文件", detail: "同曲共 " + _str(cnt) + " 个，可移到回收站", fixable: false})
+                issues.add({cat: "dup", level: "建议", issue: "重复文件", detail: "同曲共 " + _str(cnt) + " 个，可移到回收站", fixable: false})
+                level = "建议"
             }
-            summary["dup"] = summary["dup"] + 1
+        }
+
+        // 过滤忽略项
+        Array[Dict] kept = []
+        for issues to it {
+            string icat = _str(it.get("cat", ""))
+            if ig.has(p + "|" + icat) { continue }
+            kept.add(it)
+            if byCat.has(icat) { byCat[icat] = byCat[icat] + 1 }
+        }
+        if kept.len() > 0 {
+            bool fx = false
+            for kept to it0 {
+                if it0 is Dict => id0 { if _is_true(id0.get("fixable", false)) { fx = true } }
+            }
+            songsWithIssue = songsWithIssue + 1
+            issueTotal = issueTotal + kept.len()
+            Dict[string, any] sd = {}
+            sd["path"] = p
+            sd["song"] = song
+            sd["title"] = lib.lib_title(r)
+            sd["artist"] = lib.lib_artist(r)
+            sd["album"] = lib.lib_album(r)
+            sd["quality"] = lib.lib_qname(r)
+            sd["rank"] = rank
+            sd["size"] = sz
+            sd["sizeText"] = strings.fmt_size(sz)
+            sd["duration"] = dur
+            sd["level"] = level
+            sd["issues"] = kept
+            sd["fixable"] = fx
+            songs.add(sd)
         }
         i = i + 1
     }
-    return {issues: issues, summary: summary, scanned: rows.len()}
+    return {songs: songs, summary: {songs: rows.len(), songsWithIssue: songsWithIssue, issues: issueTotal, byCat: byCat}, scanned: rows.len()}
 }
 
 // ==================== 补全 ====================
@@ -457,23 +557,79 @@ export func complete_one(string path, string mode): Dict {
     return {ok: true, msg: note, lyric: gotLrc, cover: gotCov, embed: embedded}
 }
 
-// ==================== 补全后台任务 ====================
+// ==================== 补全后台任务（自动分批、可暂停/取消/恢复） ====================
 export struct CompJob {
     bool running = false
+    bool paused = false
     int total = 0
     int done = 0
+    int okCount = 0
+    int failCount = 0
     string current = ""
     string mode = "sidecar"
     Array[Dict] results = []
+    Array[string] pending = []
     Channel? ch = null
+    Channel? cmd = null
     Thread? worker = null
 }
 
 export var gComp = new CompJob()
 
-func comp_worker(Array[string] paths, string mode, Channel ch): int {
-    for paths to p {
-        try { ch.try_send(["cur", p, "0", ""]) } catch e { print("[warn] comp send\n") }
+func comp_job_file(): string {
+    return dirs.join(st.data_dir(), "comp-job.json")
+}
+
+func save_comp_pending(Array[string] paths, string mode) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        if paths.len() == 0 {
+            if files.exists(comp_job_file()) { files.delete(comp_job_file()) }
+            return
+        }
+        jsons.write_file(comp_job_file(), {version: 1, paths: paths, mode: mode})
+    } catch e {
+        print("[warn] 写入补全任务文件失败\n")
+    }
+}
+
+func comp_worker(Array[string] paths, int startIdx, string mode, Channel ch, Channel cmd): int {
+    int i = startIdx
+    bool cancelled = false
+    while i < paths.len() {
+        // 处理控制命令
+        var c = cmd.try_receive()
+        bool stopNow = false
+        while c != null {
+            string ck = _str(c)
+            if ck == "cancel" {
+                try { ch.try_send(["cancelled", _str(i), "0", ""]) } catch e { print("[warn] comp send cancelled\n") }
+                cancelled = true
+                stopNow = true
+            } eif ck == "pause" {
+                try { ch.try_send(["paused", _str(i), "0", ""]) } catch e { print("[warn] comp send paused\n") }
+                bool resumed = false
+                while not resumed {
+                    sleep(200)
+                    var c2 = cmd.try_receive()
+                    while c2 != null {
+                        string ck2 = _str(c2)
+                        if ck2 == "resume" { resumed = true }
+                        eif ck2 == "cancel" {
+                            try { ch.try_send(["cancelled", _str(i), "0", ""]) } catch e2 { print("[warn] comp cancel\n") }
+                            cancelled = true
+                            resumed = true
+                            stopNow = true
+                        }
+                        c2 = cmd.try_receive()
+                    }
+                }
+            }
+            c = cmd.try_receive()
+        }
+        if stopNow or cancelled { break }
+        string p = paths[i]
+        try { ch.try_send(["cur", _str(i), p, ""]) } catch e { print("[warn] comp send cur\n") }
         Dict r = {ok: false, msg: "未知错误"}
         try {
             r = complete_one(p, mode)
@@ -481,31 +637,118 @@ func comp_worker(Array[string] paths, string mode, Channel ch): int {
             r = {ok: false, msg: "异常：" + _str(e)}
         }
         string okflag = "0"
-        if _str(r.get("ok", false)) == "true" { okflag = "1" }
+        if _is_true(r.get("ok", false)) { okflag = "1" }
         try {
-            ch.try_send(["item", p, okflag, _str(r.get("msg", "")), _str(r.get("lyric", false)), _str(r.get("cover", false)), _str(r.get("embed", false))])
+            ch.try_send(["item", _str(i), p, okflag, _str(r.get("msg", "")), _str(r.get("lyric", false)), _str(r.get("cover", false)), _str(r.get("embed", false))])
         } catch e2 {
-            print("[warn] comp send2\n")
+            print("[warn] comp send item\n")
         }
+        i = i + 1
+        // 每 20 首稍作停顿，避免歌词/封面接口限流
+        if i % 20 == 0 { sleep(300) }
     }
-    try { ch.try_send(["done", "", "0", ""]) } catch e { print("[warn] comp send done\n") }
+    if not cancelled {
+        try { ch.try_send(["done", _str(i), "0", ""]) } catch e { print("[warn] comp send done\n") }
+    }
     return 0
 }
 
-export func start_complete(Array[string] paths, string mode): bool {
-    if gComp.running { return false }
-    if paths.len() == 0 { return false }
-    if paths.len() > 200 { return false }
+export func comp_resume_pending() {
+    if gComp.running { return }
+    // 启动时读取上次中断的任务
+    string f = comp_job_file()
+    if not files.exists(f) { return }
+    try {
+        var v = jsons.read_file(f)
+        if v is Dict => d {
+            Array[string] ps = []
+            var arr = d.get("paths", [])
+            if arr is Array => a0 {
+                for a0 to x { ps.add(_str(x)) }
+            }
+            if ps.len() > 0 {
+                gComp.pending = ps
+                gComp.mode = _str(d.get("mode", "sidecar"))
+                gComp.total = ps.len()
+                gComp.done = 0
+                gComp.okCount = 0
+                gComp.failCount = 0
+                gComp.results = []
+            }
+        }
+    } catch e {
+        print("[warn] 读取补全任务文件失败\n")
+    }
+}
+
+export func start_complete(Array[string] paths, string mode): Dict {
+    if gComp.running { return {ok: false, error: "已有补全任务在进行中，请稍候"} }
+    Array[string] clean = []
+    for paths to p {
+        string c = roots.clean_path(p)
+        if c == "" { continue }
+        bool dup = false
+        for clean to x { if x == c { dup = true } }
+        if not dup { clean.add(c) }
+    }
+    if clean.len() == 0 { return {ok: false, error: "没有要补全的文件"} }
+    if clean.len() > 20000 { return {ok: false, error: "一次最多 20000 首，请分批"} }
     if mode != "sidecar" and mode != "sidecar+embed" and mode != "embed" { mode = "sidecar" }
     gComp.running = true
-    gComp.total = paths.len()
+    gComp.paused = false
+    gComp.total = clean.len()
     gComp.done = 0
+    gComp.okCount = 0
+    gComp.failCount = 0
     gComp.current = ""
     gComp.mode = mode
     gComp.results = []
+    gComp.pending = clean
     gComp.ch = threads.channel(4096)
-    gComp.worker = threads.start(comp_worker, paths, mode, gComp.ch)
-    return true
+    gComp.cmd = threads.channel(64)
+    save_comp_pending(clean, mode)
+    gComp.worker = threads.start(comp_worker, clean, 0, mode, gComp.ch, gComp.cmd)
+    return {ok: true, total: clean.len(), mode: mode}
+}
+
+export func resume_complete(): Dict {
+    if gComp.running { return {ok: false, error: "补全任务正在进行中"} }
+    if gComp.pending.len() == 0 { return {ok: false, error: "没有可继续的补全任务"} }
+    Array[string] ps = gComp.pending
+    string mode = gComp.mode
+    gComp.running = true
+    gComp.paused = false
+    gComp.total = gComp.total
+    gComp.current = ""
+    gComp.ch = threads.channel(4096)
+    gComp.cmd = threads.channel(64)
+    save_comp_pending(ps, mode)
+    gComp.worker = threads.start(comp_worker, ps, 0, mode, gComp.ch, gComp.cmd)
+    return {ok: true, total: ps.len(), mode: mode}
+}
+
+export func pause_complete(): Dict {
+    if not gComp.running { return {ok: false, error: "没有正在进行的补全任务"} }
+    if gComp.cmd is Channel => cmd {
+        try { cmd.try_send("pause") } catch e { return {ok: false, error: "发送暂停失败"} }
+    }
+    return {ok: true}
+}
+
+export func resume_paused(): Dict {
+    if not gComp.running { return resume_complete() }
+    if gComp.cmd is Channel => cmd {
+        try { cmd.try_send("resume") } catch e { return {ok: false, error: "发送继续失败"} }
+    }
+    return {ok: true}
+}
+
+export func cancel_complete(): Dict {
+    if not gComp.running { return {ok: false, error: "没有正在进行的补全任务"} }
+    if gComp.cmd is Channel => cmd {
+        try { cmd.try_send("cancel") } catch e { return {ok: false, error: "发送取消失败"} }
+    }
+    return {ok: true}
 }
 
 export func poll_complete() {
@@ -516,15 +759,35 @@ export func poll_complete() {
             if m is Array => mv {
                 string kind = _str(mv[0])
                 if kind == "cur" {
-                    gComp.current = _str(mv[1])
+                    gComp.current = _str(mv[2])
                 } eif kind == "item" {
+                    int idx = _int(mv[1])
+                    bool ok = _str(mv[3]) == "1"
                     gComp.done = gComp.done + 1
-                    gComp.results.add({
-                        path: _str(mv[1]), ok: _str(mv[2]) == "1", msg: _str(mv[3]),
-                        lyric: _str(mv[4]) == "true", cover: _str(mv[5]) == "true", embed: _str(mv[6]) == "true"
-                    })
+                    if ok { gComp.okCount = gComp.okCount + 1 } else { gComp.failCount = gComp.failCount + 1 }
+                    gComp.results.add({path: _str(mv[2]), ok: ok, msg: _str(mv[4]), lyric: _str(mv[5]) == "true", cover: _str(mv[6]) == "true", embed: _str(mv[7]) == "true"})
+                    // pending = 剩余路径（每完成一项，移除队首）
+                    Array[string] rest = []
+                    if gComp.pending.len() > 0 {
+                        int k = 1
+                        while k < gComp.pending.len() {
+                            rest.add(gComp.pending[k])
+                            k = k + 1
+                        }
+                    }
+                    gComp.pending = rest
+                    gComp.total = gComp.done + gComp.pending.len()
+                } eif kind == "paused" {
+                    gComp.paused = true
+                } eif kind == "resumed" {
+                    gComp.paused = false
+                } eif kind == "cancelled" {
+                    gComp.paused = false
+                    save_comp_pending(gComp.pending, gComp.mode)
                 } eif kind == "done" {
                     gComp.current = ""
+                    gComp.pending = []
+                    save_comp_pending([], gComp.mode)
                 }
             }
             m = ch.try_receive()
@@ -537,13 +800,27 @@ export func poll_complete() {
             gComp.running = false
             gComp.worker = null
             gComp.ch = null
+            gComp.cmd = null
+            gComp.paused = false
             gComp.current = ""
+            if gComp.pending.len() > 0 {
+                save_comp_pending(gComp.pending, gComp.mode)
+            } else {
+                save_comp_pending([], gComp.mode)
+            }
         }
     }
 }
 
 export func comp_state(): Dict {
-    return {running: gComp.running, total: gComp.total, done: gComp.done, current: gComp.current, mode: gComp.mode, results: gComp.results}
+    bool paused = gComp.paused
+    int remaining = gComp.pending.len()
+    bool resumable = (not gComp.running) and remaining > 0
+    return {
+        running: gComp.running, paused: paused, total: gComp.total, done: gComp.done,
+        okCount: gComp.okCount, failCount: gComp.failCount, current: gComp.current,
+        mode: gComp.mode, remaining: remaining, resumable: resumable, results: gComp.results
+    }
 }
 
 // ==================== 回收站 ====================
@@ -700,10 +977,58 @@ func first_or(string s, string def): string {
     return s.trim()
 }
 
+// ==================== 本地音乐元数据记录（补全歌曲信息） ====================
+export func meta_file(): string {
+    return dirs.join(st.data_dir(), "musicmeta.json")
+}
+
+export func meta_load(): Dict {
+    string f = meta_file()
+    if not files.exists(f) { return {items: {}} }
+    try {
+        var v = jsons.read_file(f)
+        if v is Dict => d {
+            if d.has("items") { return d }
+        }
+    } catch e {
+        print("[warn] 读取 musicmeta.json 失败\n")
+    }
+    return {items: {}}
+}
+
+export func meta_of(string path): Dict {
+    Dict all = meta_load()
+    var items = all.get("items", {})
+    if items is Dict => m {
+        var one = m.get(path, null)
+        if one is Dict => d { return d }
+    }
+    return {}
+}
+
+func meta_save(Dict all) {
+    try {
+        dirs.mkdir_p(st.data_dir())
+        jsons.write_file(meta_file(), all)
+    } catch e {
+        print("[warn] 写入 musicmeta.json 失败\n")
+    }
+}
+
 func ctx_for(Array[string] row, string path, Array[Array[string]] recs): Dict[string, string] {
     string title = lib.lib_title(row)
     string artist = lib.lib_artist(row)
     string album = lib.lib_album(row)
+    // 本地记录的平台元数据：本地标签缺失时用它补上（整理/命名模板可用）
+    Dict mm = meta_of(path)
+    if mm.len() > 0 {
+        string mt = _str(mm.get("title", "")).trim()
+        string ma = _str(mm.get("artist", "")).trim()
+        string mb = _str(mm.get("album", "")).trim()
+        if title.trim() == "" and mt != "" { title = mt }
+        if artist.trim() == "" and ma != "" { artist = ma }
+        if album.trim() == "" and mb != "" { album = mb }
+    }
     string ext = lib.lib_ext(row).to_lower()
     if ext.starts_with(".") { ext = ext.slice(1, ext.len() - 1) }
     string platform = ""
@@ -737,13 +1062,41 @@ func ctx_for(Array[string] row, string path, Array[Array[string]] recs): Dict[st
     }
 }
 
+
+func clean_rendered(string s): string {
+    string r = ntpl.strip_empty_brackets(s)
+    r = r.replace("{", "").replace("}", "")
+    // 合并连续分隔符与空白
+    while r.find("  ") >= 0 { r = r.replace("  ", " ") }
+    while r.find(" - - ") >= 0 { r = r.replace(" - - ", " - ") }
+    while r.find("--") >= 0 { r = r.replace("--", "-") }
+    while r.find("__") >= 0 { r = r.replace("__", "_") }
+    r = r.replace(" - ", "\u0001")
+    while r.find(" \u0001") >= 0 { r = r.replace(" \u0001", "\u0001") }
+    while r.find("\u0001 ") >= 0 { r = r.replace("\u0001 ", "") }
+    r = r.replace("\u0001", " - ")
+    // 去首尾分隔符
+    bool changed = true
+    while changed {
+        changed = false
+        string t = r.trim()
+        if t != r { r = t; changed = true }
+        if r.starts_with("-") { r = r.slice(1, r.len() - 1); changed = true }
+        if r.starts_with("_") { r = r.slice(1, r.len() - 1); changed = true }
+        if r.ends_with("-") { r = r.slice(0, r.len() - 2); changed = true }
+        if r.ends_with("_") { r = r.slice(0, r.len() - 2); changed = true }
+        r = r.trim()
+    }
+    return r
+}
+
 func plan_one(string rootPath, string p, Array[string] row, string pathTpl, string nameTpl, Array[Array[string]] recs): Array[string] {
     string ext = lib.lib_ext(row).to_lower()
     if ext.starts_with(".") { ext = ext.slice(1, ext.len() - 1) }
     Dict[string, string] ctx = ctx_for(row, p, recs)
     string dirRel = ""
     if pathTpl.trim() != "" {
-        dirRel = ntpl.render(pathTpl, ctx)
+        dirRel = clean_rendered(ntpl.render(pathTpl, ctx))
     }
     // 清理每一段目录名
     Array[string] segs = dirRel.split("/")
@@ -756,8 +1109,9 @@ func plan_one(string rootPath, string p, Array[string] row, string pathTpl, stri
     for clean to c { outDir = dirs.join(outDir, c) }
     string baseName = ""
     if nameTpl.trim() != "" {
-        baseName = ntpl.render(nameTpl, ctx)
+        baseName = clean_rendered(ntpl.render(nameTpl, ctx))
         baseName = ntpl.sanitize(baseName)
+        if baseName == "" { baseName = stem_of(p) }
     } else {
         baseName = stem_of(p)
     }
@@ -947,7 +1301,7 @@ export func template_preview(Dict d): Dict {
         album_year: y, platform: platform, quality: quality, playlist: ntpl.sanitize(playlist),
         track: "01", ext: ext, artist_initial: initial
     }
-    string dirRel = ntpl.render(pathTpl, ctx)
+    string dirRel = clean_rendered(ntpl.render(pathTpl, ctx))
     Array[string] clean = []
     for dirRel.split("/") to sg {
         string s = ntpl.sanitize(_str(sg))
@@ -958,7 +1312,10 @@ export func template_preview(Dict d): Dict {
         if dirOut == "" { dirOut = c } else { dirOut = dirOut + "/" + c }
     }
     string baseName = ""
-    if nameTpl.trim() != "" { baseName = ntpl.sanitize(ntpl.render(nameTpl, ctx)) }
+    if nameTpl.trim() != "" {
+        baseName = ntpl.sanitize(clean_rendered(ntpl.render(nameTpl, ctx)))
+        if baseName == "" { baseName = ntpl.sanitize(title + " - " + artist) }
+    }
     if baseName == "" { baseName = ntpl.sanitize(title + " - " + artist) }
     string filename = baseName + "." + ext
     if baseName.to_lower().ends_with("." + ext) { filename = baseName }
@@ -998,41 +1355,139 @@ export func list_files_in(string rootPath): Array[Dict] {
 }
 
 // ==================== 音质升级 ====================
-export func upgrade_preview(string rootPath, Array[string] paths, Array[string] srcs, int limit): Dict {
+// 后台异步检查：每首跨平台检索 + 探测候选体积（耗时较长，避免阻塞 HTTP）
+export struct PreviewJob {
+    bool running = false
+    int total = 0
+    int done = 0
+    string current = ""
+    Array[Dict] rows = []
+    Channel? ch = null
+    Thread? worker = null
+}
+
+export var gPrev = new PreviewJob()
+
+func upg_preview_worker(Array[string] paths, Array[string] srcs, int limit, Channel ch): int {
+    int i = 0
+    while i < paths.len() {
+        string p = paths[i]
+        try { ch.try_send(["cur", p]) } catch e { print("[warn] upgprev cur\n") }
+        Array[string] row = []
+        try { row = lib.scan_one(p) } catch e { row = [] }
+        Dict[string, any] out = {}
+        out["path"] = p
+        if row.len() > 0 {
+            int curRank = lib.lib_rank(row)
+            Array[Dict] cands = []
+            if curRank < 4 {
+                Array[Array[string]] raw = []
+                try { raw = find_upgrade_cands(row, srcs, limit) } catch e2 { raw = [] }
+                for raw to c {
+                    int cr = lib.rank_of(im.mr_ext(c), im.mr_bytes(c), _int_or(im.mr_duration(c), 0), 0)
+                    Dict[string, any] cd = {}
+                    cd["id"] = im.mr_id(c)
+                    cd["name"] = im.mr_name(c)
+                    cd["artist"] = im.mr_artist(c)
+                    cd["album"] = im.mr_album(c)
+                    cd["duration"] = im.mr_duration(c)
+                    cd["ext"] = im.mr_ext(c)
+                    cd["sizetext"] = im.mr_sizetext(c)
+                    cd["bytes"] = im.mr_bytes(c)
+                    cd["src"] = im.mr_src(c)
+                    cd["url"] = im.mr_url(c)
+                    cd["cover"] = im.mr_cover(c)
+                    cd["pct"] = im.mr_pct(c)
+                    cd["quality"] = lib.qname_of(cr)
+                    cd["rank"] = cr
+                    cd["candRow"] = c
+                    cands.add(cd)
+                }
+            }
+            out["title"] = lib.lib_title(row)
+            out["artist"] = lib.lib_artist(row)
+            out["album"] = lib.lib_album(row)
+            out["quality"] = lib.lib_qname(row)
+            out["rank"] = curRank
+            out["hasUpgrade"] = cands.len() > 0
+            out["cands"] = cands
+        }
+        try { ch.try_send(["item", _str(i), jsons.encode(out)]) } catch e3 { print("[warn] upgprev item\n") }
+        i = i + 1
+    }
+    try { ch.try_send(["done", "0", ""]) } catch e4 { print("[warn] upgprev done\n") }
+    return 0
+}
+
+export func start_upgrade_preview(string rootPath, Array[string] paths, Array[string] srcs, int limit): Dict {
+    if gPrev.running { return {ok: false, error: "已有升级检查任务在进行中，请稍候"} }
     if paths.len() == 0 { return {ok: false, error: "没有选择曲目"} }
     if paths.len() > 20 { return {ok: false, error: "一次最多检查 20 首，请分批"} }
     int ri = roots.owner_of(rootPath)
     if ri < 0 { return {ok: false, error: "该目录未在音乐库根目录中配置"} }
     if roots.readonly_at(ri) { return {ok: false, error: "该根目录为只读，不能升级"} }
-    if srcs.len() == 0 { srcs = ["kuwo", "netease"] }
+    if srcs.len() == 0 { srcs = ["netease", "qq", "kuwo", "kugou"] }
     if limit <= 0 { limit = 5 }
-    Array[Dict] rows = []
+    Array[string] clean = []
     for paths to p0 {
         string p = roots.clean_path(p0)
         if p == "" or not roots.is_within(p, rootPath) { continue }
         if not files.exists(p) { continue }
-        Array[string] row = []
-        try { row = lib.scan_one(p) } catch e { row = [] }
-        if row.len() == 0 { continue }
-        int curRank = lib.lib_rank(row)
-        Dict item = {path: p, title: lib.lib_title(row), artist: lib.lib_artist(row), album: lib.lib_album(row),
-                     quality: lib.lib_qname(row), rank: curRank, hasUpgrade: false, cand: null, candRow: []}
-        if curRank < 4 {
-            Array[string] cand = []
-            try { cand = lib.find_upgrade(row, srcs, limit) } catch e { cand = [] }
-            if cand.len() >= 12 {
-                int cr = lib.rank_of(im.mr_ext(cand), im.mr_bytes(cand), _int_or(im.mr_duration(cand), 0), 0)
-                item["cand"] = {id: im.mr_id(cand), name: im.mr_name(cand), artist: im.mr_artist(cand), album: im.mr_album(cand),
-                                duration: im.mr_duration(cand), ext: im.mr_ext(cand), sizetext: im.mr_sizetext(cand),
-                                bytes: im.mr_bytes(cand), src: im.mr_src(cand), url: im.mr_url(cand), cover: im.mr_cover(cand),
-                                quality: lib.qname_of(cr), rank: cr}
-                item["hasUpgrade"] = true
-                item["candRow"] = cand
-            }
-        }
-        rows.add(item)
+        bool dup = false
+        for clean to x { if x == p { dup = true } }
+        if not dup { clean.add(p) }
     }
-    return {ok: true, rows: rows}
+    if clean.len() == 0 { return {ok: false, error: "没有有效的曲目"} }
+    gPrev.running = true
+    gPrev.total = clean.len()
+    gPrev.done = 0
+    gPrev.current = ""
+    gPrev.rows = []
+    gPrev.ch = threads.channel(256)
+    gPrev.worker = threads.start(upg_preview_worker, clean, srcs, limit, gPrev.ch)
+    return {ok: true, started: true, total: clean.len()}
+}
+
+export func poll_upgrade_preview() {
+    if gPrev.ch is Channel => ch {
+        var m = ch.try_receive()
+        int n = 0
+        while m != null and n < 2000 {
+            if m is Array => mv {
+                string kind = _str(mv[0])
+                if kind == "cur" {
+                    gPrev.current = _str(mv[1])
+                } eif kind == "item" {
+                    string js = _str(mv[2])
+                    try {
+                        var v = jsons.decode(js)
+                        if v is Dict => d { gPrev.rows.add(d) }
+                    } catch e { print("[warn] upgprev decode\n") }
+                    gPrev.done = gPrev.done + 1
+                } eif kind == "done" {
+                    gPrev.current = ""
+                }
+            }
+            m = ch.try_receive()
+            n = n + 1
+        }
+    }
+    if gPrev.running and gPrev.worker is Thread => t {
+        if t.state() != "running" {
+            try { t.join() } catch e { print("[warn] upgprev join\n") }
+            gPrev.running = false
+            gPrev.worker = null
+            gPrev.ch = null
+            gPrev.current = ""
+        }
+    }
+}
+
+export func upgrade_preview_state(): Dict {
+    int up = 0
+    for gPrev.rows to r { if _is_true(r.get("hasUpgrade", false)) { up = up + 1 } }
+    return {ok: true, running: gPrev.running, total: gPrev.total, done: gPrev.done,
+            current: gPrev.current, rows: gPrev.rows, upgradable: up}
 }
 
 export struct UpgradeJob {
@@ -1178,4 +1633,308 @@ export func poll_upgrade() {
 
 export func upgrade_state(): Dict {
     return {running: gUp.running, total: gUp.total, done: gUp.done, okCount: gUp.okCount, failCount: gUp.failCount, current: gUp.current, results: gUp.results}
+}
+
+
+// ==================== 音质升级：多平台候选 ====================
+func _same_tags(Array[string] a, Array[string] b): bool {
+    if a.len() != b.len() { return false }
+    for a to x {
+        bool hit = false
+        for b to y { if x == y { hit = true } }
+        if not hit { return false }
+    }
+    return true
+}
+
+// 候选行（12 字段，与 import_match 候选同构）
+func _cand_row(int pct, string src, Array[string] r): Array[string] {
+    Array[string] c = []
+    c.add(_str(pct))
+    c.add(src)
+    c.add(srow.rowid(r))
+    c.add(srow.rowname(r))
+    c.add(srow.rowartist(r))
+    c.add(srow.rowalbum(r))
+    c.add(srow.rowduration(r))
+    c.add(srow.rowext(r))
+    c.add(srow.rowsizetext(r))
+    c.add(_str(srow.rowbytes(r)))
+    c.add(srow.rowurl(r))
+    c.add(srow.rowcover(r))
+    return c
+}
+
+func _cand_better(Array[string] a, Array[string] b): bool {
+    if im.mr_pct(a) != im.mr_pct(b) { return im.mr_pct(a) > im.mr_pct(b) }
+    int ra = lib.rank_of(im.mr_ext(a), im.mr_bytes(a), _int_or(im.mr_duration(a), 0), 0)
+    int rb = lib.rank_of(im.mr_ext(b), im.mr_bytes(b), _int_or(im.mr_duration(b), 0), 0)
+    if ra != rb { return ra > rb }
+    return im.mr_bytes(a) > im.mr_bytes(b)
+}
+
+// 找所有可升级候选（每平台最多 2 个；按音质降序、匹配度降序）
+export func find_upgrade_cands(Array[string] row, Array[string] srcs, int limit): Array[Array[string]] {
+    string title = lib.lib_title(row)
+    string artist = lib.lib_artist(row)
+    if title == "" { return [] }
+    int curRank = lib.lib_rank(row)
+    int curDur = lib.lib_dur(row)
+    if curRank >= 4 { return [] }
+    string kw = title
+    if artist != "" { kw = title + " " + artist }
+    Array[string] v1 = ms.version_tags(title)
+    Array[Array[string]] out = []
+    for srcs to s0 {
+        string src = _str(s0)
+        Array[Array[string]] raw = []
+        try { raw = eng.search_source(src, kw, limit, null) } catch e { raw = [] }
+        if raw.len() == 0 { continue }
+        // QQ / 酷狗搜索阶段不带体积与格式，先补一次（带时间预算，避免卡住）
+        try { raw = eng.probe_rows_budget(raw, 3000) } catch e2 { print("[warn] 探测候选直链失败\n") }
+        Array[Array[string]] scored = []
+        for raw to r {
+            int sc = ms.score(title, artist, lib.lib_album(row), _str(curDur),
+                              srow.rowname(r), srow.rowartist(r), srow.rowalbum(r), srow.rowduration(r))
+            scored.add(_cand_row(sc, src, r))
+        }
+        Array[Array[string]] srt = []
+        for scored to c {
+            int pos = srt.len()
+            int i = 0
+            while i < srt.len() {
+                if _cand_better(c, srt[i]) { pos = i; i = srt.len() } else { i = i + 1 }
+            }
+            srt.insert(pos, c)
+        }
+        int kept = 0
+        for srt to c {
+            int cr = lib.rank_of(im.mr_ext(c), im.mr_bytes(c), _int_or(im.mr_duration(c), 0), 0)
+            if cr <= curRank { continue }
+            if ms.core_title(im.mr_name(c)) != ms.core_title(title) { continue }
+            if not _same_tags(v1, ms.version_tags(im.mr_name(c))) { continue }
+            if im.mr_pct(c) < 65 { continue }
+            int cd = _int_or(im.mr_duration(c), 0)
+            if curDur > 0 and cd > 0 {
+                int diff = curDur - cd
+                if diff < 0 { diff = -diff }
+                if diff > 15 { continue }
+            }
+            out.add(c)
+            kept = kept + 1
+            if kept >= 2 { break }
+        }
+    }
+    // 排序：音质降序，其次匹配度降序
+    Array[Array[string]] sorted = []
+    for out to c {
+        int cr = lib.rank_of(im.mr_ext(c), im.mr_bytes(c), _int_or(im.mr_duration(c), 0), 0)
+        int pos = sorted.len()
+        int i = 0
+        while i < sorted.len() {
+            int sr = lib.rank_of(im.mr_ext(sorted[i]), im.mr_bytes(sorted[i]), _int_or(im.mr_duration(sorted[i]), 0), 0)
+            if cr > sr or (cr == sr and im.mr_pct(c) > im.mr_pct(sorted[i])) {
+                pos = i
+                i = sorted.len()
+            } else {
+                i = i + 1
+            }
+        }
+        sorted.insert(pos, c)
+    }
+    return sorted
+}
+
+// ==================== 试听（复用桌面版直链 + 下载缓存机制） ====================
+export func preview_dir(): string {
+    string d = dirs.join(st.data_dir(), "preview-cache")
+    try { if not dirs.exists(d) { dirs.mkdir_p(d) } } catch e { return d }
+    return d
+}
+
+func preview_ext(string ext): string {
+    string e = ext.to_lower()
+    if e.starts_with(".") { e = e.slice(1, e.len() - 1) }
+    if e == "" { e = "mp3" }
+    if e == "m4a" or e == "aac" { return "m4a" }
+    if e == "mp3" or e == "flac" or e == "ogg" or e == "wav" or e == "opus" { return e }
+    return "mp3"
+}
+
+// 下载并返回缓存文件路径（试听只取前 1.5MB ≈ 30 秒）
+export func preview_fetch(string src, string id, string ext): Dict {
+    string safeId = id.replace("/", "_").replace("?", "_").replace(":", "_")
+    string base = dirs.join(preview_dir(), src + "_" + safeId + "_pv")
+    Array[string] exts = ["mp3", "flac", "ogg", "wav", "m4a"]
+    for exts to te {
+        string cand = base + "." + _str(te)
+        if files.exists(cand) and file_size(cand) > 4096 {
+            return {ok: true, path: cand, ext: _str(te)}
+        }
+    }
+    if id == "" or src == "" { return {ok: false, error: "缺少音源或歌曲 ID"} }
+    try {
+        var client = net.createClient()
+        client.setTimeout(15000)
+        client.setSSLVerify(false, false)
+        eng.preparefor(client, src)
+        string url = eng.directurl(client, src, id)
+        if url == "" { return {ok: false, error: "没取到试听直链（可能受版权/风控限制），直接下载试试"} }
+        // 试听只取前 1.5MB（约 30 秒），避免整曲下载卡住页面
+        int maxB = 1600000
+        client.addHeaders(["Range: bytes=0-" + _str(maxB - 1)])
+        Response r = client.get(url)
+        string raw = r.rawBody()
+        if raw == "" or raw.byte_len() < 4096 {
+            return {ok: false, error: "试听加载失败（可能受版权/风控限制）"}
+        }
+        if raw.byte_len() > maxB { raw = strings.byte_slice(raw, 0, maxB - 1) }
+        // 按文件头识别真实格式（候选音源的 ext 可能为空或不准）
+        string realExt = preview_ext(ext)
+        if raw.starts_with("fLaC") { realExt = "flac" }
+        eif raw.starts_with("OggS") { realExt = "ogg" }
+        eif raw.starts_with("RIFF") { realExt = "wav" }
+        eif raw.starts_with("ID3") { realExt = "mp3" }
+        string dest = base + "." + realExt
+        files.write(dest, raw)
+        if files.exists(dest) and file_size(dest) > 4096 {
+            return {ok: true, path: dest, ext: realExt}
+        }
+        return {ok: false, error: "试听加载失败"}
+    } catch ex {
+        return {ok: false, error: "试听异常：" + _str(ex)}
+    }
+}
+
+export func preview_clean() {
+    string d = preview_dir()
+    try {
+        int n = 0
+        for dirs.listdir(d) to nm {
+            string p = dirs.join(d, _str(nm))
+            try { files.delete(p) } catch e { print("[warn] 清理试听缓存失败\n") }
+            n = n + 1
+            if n > 500 { break }
+        }
+    } catch e {
+        print("[warn] 试听缓存清理失败\n")
+    }
+}
+
+// ==================== 标签元数据补全（多平台对比） ====================
+// 返回 [{path,title,artist,album,duration,quality,cands:[{src,pct,title,artist,album,duration,ext,sizetext,cover}]}]
+export func meta_preview(Array[string] paths, Array[string] srcs, int limit): Dict {
+    if paths.len() == 0 { return {ok: false, error: "没有选择曲目"} }
+    if paths.len() > 30 { return {ok: false, error: "一次最多补全 30 首歌曲信息"} }
+    if srcs.len() == 0 { srcs = ["netease", "qq", "kugou", "kuwo"] }
+    if limit <= 0 { limit = 5 }
+    Array[Dict] rows = []
+    for paths to p0 {
+        string p = roots.clean_path(p0)
+        if p == "" or not files.exists(p) { continue }
+        Array[string] row = []
+        try { row = lib.scan_one(p) } catch e { row = [] }
+        if row.len() == 0 { continue }
+        string title = lib.lib_title(row)
+        string artist = lib.lib_artist(row)
+        string album = lib.lib_album(row)
+        string dur = _str(lib.lib_dur(row))
+        string kw = title
+        if artist != "" { kw = title + " " + artist }
+        Array[Dict] cands = []
+        for srcs to s0 {
+            string src = _str(s0)
+            Array[Array[string]] cs = []
+            try { cs = im.search_keyword(kw, title, artist, [src], limit) } catch e { cs = [] }
+            int k = 0
+            for cs to c {
+                if k >= 1 { break }
+                int pct = im.mr_pct(c)
+                if pct < 55 { continue }
+                string ct = im.mr_name(c)
+                string ca = im.mr_artist(c)
+                string cb = im.mr_album(c)
+                string cd = im.mr_duration(c)
+                cands.add({src: src, pct: pct, title: ct, artist: ca, album: cb, duration: cd,
+                           ext: im.mr_ext(c), sizetext: im.mr_sizetext(c), cover: im.mr_cover(c),
+                           id: im.mr_id(c)})
+                k = k + 1
+            }
+        }
+        // 排序：匹配度降序
+        Array[Dict] sorted = []
+        for cands to c {
+            int pos = sorted.len()
+            int i = 0
+            while i < sorted.len() {
+                if _int(c.get("pct", 0)) > _int(sorted[i].get("pct", 0)) {
+                    pos = i
+                    i = sorted.len()
+                } else {
+                    i = i + 1
+                }
+            }
+            sorted.insert(pos, c)
+        }
+        rows.add({path: p, title: title, artist: artist, album: album, duration: dur,
+                  quality: lib.lib_qname(row), cands: sorted,
+                  saved: _str(meta_of(p).get("src", ""))})
+    }
+    return {ok: true, rows: rows}
+}
+
+// 保存用户选择的平台元数据到本地（不改音频文件）
+export func meta_apply(Array[Dict] items): Dict {
+    Dict all = meta_load()
+    var itemsMap = all.get("items", {})
+    Dict m = {}
+    if itemsMap is Dict => mm { m = mm }
+    int n = 0
+    for items to it {
+        string p = _str(it.get("path", ""))
+        if p == "" { continue }
+        m[p] = {
+            src: _str(it.get("src", "")), title: _str(it.get("title", "")), artist: _str(it.get("artist", "")),
+            album: _str(it.get("album", "")), duration: _str(it.get("duration", "")), cover: _str(it.get("cover", "")),
+            pct: _int(it.get("pct", 0)), time: times.format(times.now(), "%Y-%m-%d %H:%M:%S")
+        }
+        n = n + 1
+    }
+    all["items"] = m
+    meta_save(all)
+    return {ok: true, saved: n, total: m.len()}
+}
+
+// ==================== 本地音乐库索引（搜索结果命中本地库） ====================
+Array[Dict] gIndexRows = []
+int gIndexAt = 0
+
+export func local_index(): Array[Dict] {
+    int now = times.now()
+    if gIndexRows.len() > 0 and now - gIndexAt < 60 { return gIndexRows }
+    Array[Dict] out = []
+    roots.ensure()
+    int ri = 0
+    while ri < roots.count() {
+        string rp = roots.path_at(ri)
+        bool rec = roots.recursive_at(ri)
+        Array[Array[string]] rows = []
+        try { rows = scan(rp, rec, false) } catch e { rows = [] }
+        for rows to r {
+            out.add({
+                path: lib.lib_path(r), title: lib.lib_title(r), artist: lib.lib_artist(r),
+                album: lib.lib_album(r), quality: lib.lib_qname(r), rank: lib.lib_rank(r),
+                duration: lib.lib_dur(r), size: lib.lib_size(r)
+            })
+        }
+        ri = ri + 1
+    }
+    gIndexRows = out
+    gIndexAt = now
+    return out
+}
+
+export func local_index_reset() {
+    gIndexRows = []
+    gIndexAt = 0
 }
