@@ -516,18 +516,20 @@ func h_organize_preview(Dict req): Dict {
     Dict body = req_json(req)
     string root = roots.clean_path(_str(body.get("root", "")))
     if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
-    Dict r = lib2.organize_preview(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
-                                   bool_of(body.get("onlyHistory", true), true))
-    return http.json(r)
+    return http.json(lib2.organize_start(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
+                                         bool_of(body.get("onlyHistory", true), true), "preview"))
 }
 
 func h_organize_apply(Dict req): Dict {
     Dict body = req_json(req)
     string root = roots.clean_path(_str(body.get("root", "")))
     if roots.owner_of(root) < 0 { return bad("该目录未在音乐库根目录中配置") }
-    Dict r = lib2.organize_apply(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
-                                 bool_of(body.get("onlyHistory", true), true))
-    return http.json(r)
+    return http.json(lib2.organize_start(root, _str(body.get("pathTpl", "")), _str(body.get("nameTpl", "")),
+                                         bool_of(body.get("onlyHistory", true), true), "apply"))
+}
+
+func h_organize_status(Dict req): Dict {
+    return http.json(lib2.organize_job_status())
 }
 
 func h_organize_undo(Dict req): Dict {
@@ -757,6 +759,9 @@ func rpost(Dict app, string path, any fn) {
     http.post(app, GATEWAY_PREFIX + path, fn)
 }
 
+var gLastReqPath = ""
+var gLastReqAt = 0
+
 func build_app(): Dict {
     auth.ensure()
     roots.ensure()
@@ -776,6 +781,13 @@ func build_app(): Dict {
             if u > 0 { roots.set_uid(u) }
         }
         string path = strip_prefix(_str(req["path"]))
+        // 记录耗时较长的接口（写进应用日志，便于排查"卡住/闪退"）
+        int nowMs = _int(times.ms())
+        if gLastReqPath != "" and nowMs - gLastReqAt > 4000 {
+            print("[slow] " + gLastReqPath + " " + _str(nowMs - gLastReqAt) + "ms\n")
+        }
+        gLastReqPath = path
+        gLastReqAt = nowMs
         if path.starts_with("/api/") and not is_public_api(path) {
             if not auth.is_authed(req) {
                 return http.jsonStatus(401, {ok: false, error: "未登录或登录已过期", needLogin: true})
@@ -831,6 +843,7 @@ func build_app(): Dict {
     rpost(app, "/api/organize/preview", h_organize_preview)
     rpost(app, "/api/organize/apply", h_organize_apply)
     rpost(app, "/api/organize/undo", h_organize_undo)
+    rget(app, "/api/organize/status", h_organize_status)
     rget(app, "/api/template/preview", h_template_preview)
     rpost(app, "/api/library/complete/ctrl", h_library_complete_ctrl)
     rget(app, "/api/ignores", h_ignores_list)

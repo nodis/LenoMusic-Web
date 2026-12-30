@@ -1498,6 +1498,283 @@ func plan_one(string rootPath, string p, Array[string] row, string pathTpl, stri
     return [p, target, ext]
 }
 
+// 整理：后台分片预览/执行（大库不阻塞、不超时）
+export struct OrganizeJob {
+    bool active = false
+    bool finished = false
+    string error = ""
+    string mode = "preview"
+    string root = ""
+    string pathTpl = ""
+    string nameTpl = ""
+    bool onlyHistory = true
+    int total = 0
+    int done = 0
+    Array[string] queue = []
+    int scanPos = 0
+    Array[Array[string]] rows = []
+    bool planned = false
+    Array[Dict] plan = []
+    int planPos = 0
+    int changes = 0
+    int conflicts = 0
+    Array[Dict] moves = []
+    Array[Dict] fails = []
+    int okCount = 0
+    int failCount = 0
+    Array[Dict] results = []
+    Dict[string, bool] used = {}
+    int logIdx = -1
+}
+
+export var gOrg = new OrganizeJob()
+
+func org_log_read(): Array[Dict] {
+    string p = dirs.join(st.data_dir(), "organize-log.json")
+    Array[Dict] logs = []
+    if files.exists(p) {
+        try {
+            var v = jsons.read_file(p)
+            if v is Dict => d {
+                var arr = d.get("logs", [])
+                if arr is Array => a0 {
+                    for a0 to x { if x is Dict => xd { logs.add(xd) } }
+                }
+            }
+        } catch e {
+            logs = []
+        }
+    }
+    return logs
+}
+
+func org_log_write(Array[Dict] logs) {
+    string p = dirs.join(st.data_dir(), "organize-log.json")
+    try { jsons.write_file(p, {version: 1, logs: logs}) } catch e { print("[warn] 写整理日志失败\n") }
+}
+
+func move_sidecars(string oldPath, string newPath) {
+    Array[string] sides = [lrc_path_of(oldPath), cover_path_of(oldPath)]
+    for sides to sp {
+        if not files.exists(sp) { continue }
+        string e = dirs.extname(sp)
+        string dst = dirs.join(dirs.dirname(newPath), stem_of(newPath) + e)
+        try {
+            if not files.exists(dst) { dirs.rename(sp, dst) }
+        } catch e2 {
+            print("[warn] 旁车移动失败：" + sp + "\n")
+        }
+    }
+}
+
+func org_plan_one(string rootPath, string p, Array[string] row, Array[Array[string]] recs): Dict {
+    Array[string] pl = plan_one(rootPath, p, row, gOrg.pathTpl, gOrg.nameTpl, recs)
+    string target = pl[1]
+    return {"from": p, "to": target, title: lib.lib_title(row) + " - " + lib.lib_artist(row)}
+}
+
+func org_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory, string mode): Dict {
+    if gOrg.active { return {ok: false, error: "已有整理任务在进行中，请稍候"} }
+    string err = ntpl.validate(pathTpl)
+    if err != "" { return {ok: false, error: "目录模板错误：" + err} }
+    string err2 = ntpl.validate(nameTpl)
+    if err2 != "" { return {ok: false, error: "文件名模板错误：" + err2} }
+    int oi = roots.owner_of(rootPath)
+    if oi < 0 { return {ok: false, error: "根目录未配置"} }
+    if roots.readonly_at(oi) { return {ok: false, error: "该根目录为只读，不能整理"} }
+    Array[string] paths = collect_paths(rootPath, roots.recursive_at(oi))
+    gOrg.active = true
+    gOrg.finished = false
+    gOrg.error = ""
+    gOrg.mode = mode
+    gOrg.root = rootPath
+    gOrg.pathTpl = pathTpl
+    gOrg.nameTpl = nameTpl
+    gOrg.onlyHistory = onlyHistory
+    gOrg.total = paths.len()
+    gOrg.done = 0
+    gOrg.queue = paths
+    gOrg.scanPos = 0
+    gOrg.rows = []
+    gOrg.planned = false
+    gOrg.plan = []
+    gOrg.planPos = 0
+    gOrg.changes = 0
+    gOrg.conflicts = 0
+    gOrg.moves = []
+    gOrg.fails = []
+    gOrg.okCount = 0
+    gOrg.failCount = 0
+    gOrg.results = []
+    gOrg.used = {}
+    gOrg.logIdx = -1
+    if paths.len() == 0 {
+        gOrg.active = false
+        gOrg.finished = true
+    }
+    return {ok: true, total: paths.len(), mode: mode}
+}
+
+func org_build_plan() {
+    Array[Array[string]] recs = hist.load()
+    Array[Dict] out = []
+    int change = 0
+    int conflict = 0
+    Dict[string, bool] claimed = {}
+    for gOrg.rows to r {
+        string p = lib.lib_path(r)
+        bool inHist = false
+        for recs to rc {
+            if hist.hpath(rc) == p { inHist = true; break }
+        }
+        if gOrg.onlyHistory and not inHist { continue }
+        Dict one = org_plan_one(gOrg.root, p, r, recs)
+        string target = _str(one.get("to", ""))
+        if target == p { continue }
+        bool conf = files.exists(target) or claimed.has(target)
+        if conf { conflict = conflict + 1 }
+        claimed[target] = true
+        one["inHistory"] = inHist
+        one["conflict"] = conf
+        out.add(one)
+        change = change + 1
+    }
+    gOrg.plan = out
+    gOrg.changes = change
+    gOrg.conflicts = conflict
+    gOrg.planned = true
+    gOrg.planPos = 0
+    if gOrg.mode == "apply" {
+        Array[Dict] logs = org_log_read()
+        Dict entry = {time: times.format(times.now(), "%Y-%m-%d %H:%M:%S"), moves: [], done: false}
+        logs.add(entry)
+        while logs.len() > 30 { logs.remove(0) }
+        org_log_write(logs)
+        gOrg.logIdx = logs.len() - 1
+    }
+    if out.len() == 0 {
+        gOrg.active = false
+        gOrg.finished = true
+    }
+}
+
+// 目标冲突时自动加 (2)(3)…
+func org_pick_target(string dstp): string {
+    if not files.exists(dstp) and not gOrg.used.has(dstp) { return dstp }
+    string dir = dirs.dirname(dstp)
+    string base = dirs.stem(dirs.basename(dstp))
+    string ext = dirs.extname(dstp)
+    int n = 2
+    while n < 500 {
+        string cand = dirs.join(dir, base + " (" + _str(n) + ")" + ext)
+        if not files.exists(cand) and not gOrg.used.has(cand) { return cand }
+        n = n + 1
+    }
+    return ""
+}
+
+func org_step() {
+    if not gOrg.active { return }
+    int t0 = _int(times.ms())
+    // 阶段 1：读文件信息（优先用扫描缓存）
+    while gOrg.scanPos < gOrg.queue.len() and not gOrg.planned {
+        string p = gOrg.queue[gOrg.scanPos]
+        Array[string] one = scan_probe(p)
+        if one.len() > 0 { gOrg.rows.add(one) }
+        gOrg.scanPos = gOrg.scanPos + 1
+        gOrg.done = gOrg.done + 1
+        if _int(times.ms()) - t0 > 1200 { break }
+    }
+    if gOrg.scanPos >= gOrg.queue.len() and not gOrg.planned {
+        org_build_plan()
+    }
+    if gOrg.mode == "preview" or not gOrg.planned {
+        if gOrg.planned and gOrg.mode == "preview" {
+            gOrg.active = false
+            gOrg.finished = true
+            gOrg.queue = []
+        }
+        return
+    }
+    // 阶段 2：执行移动（每轮 40 个）
+    int n = 0
+    while gOrg.planPos < gOrg.plan.len() and n < 40 {
+        Dict rd = gOrg.plan[gOrg.planPos]
+        gOrg.planPos = gOrg.planPos + 1
+        gOrg.done = gOrg.done + 1
+        n = n + 1
+        string srcp = _str(rd.get("from", ""))
+        string dstp = _str(rd.get("to", ""))
+        if srcp == "" or dstp == "" { continue }
+        if not files.exists(srcp) {
+            gOrg.failCount = gOrg.failCount + 1
+            gOrg.fails.add({"from": srcp, "to": dstp, "error": "原文件不存在（可能已被移动）"})
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "原文件不存在"})
+            continue
+        }
+        string realDst = org_pick_target(dstp)
+        if realDst == "" {
+            gOrg.failCount = gOrg.failCount + 1
+            gOrg.fails.add({"from": srcp, "to": dstp, "error": "同名文件过多，无法生成新文件名"})
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "同名文件过多"})
+            continue
+        }
+        try {
+            if not dirs.exists(dirs.dirname(realDst)) { dirs.mkdir_p(dirs.dirname(realDst)) }
+            dirs.rename(srcp, realDst)
+            move_sidecars(srcp, realDst)
+            try { hist.update_path(srcp, realDst) } catch e { print("[warn] 历史路径更新失败\n") }
+            gOrg.used[realDst] = true
+            gOrg.moves.add({"old": srcp, "new": realDst})
+            gOrg.okCount = gOrg.okCount + 1
+            gOrg.results.add({"from": srcp, "to": realDst, "ok": true, "msg": "已移动"})
+        } catch e {
+            gOrg.failCount = gOrg.failCount + 1
+            gOrg.fails.add({"from": srcp, "to": dstp, "error": _str(e)})
+            gOrg.results.add({"from": srcp, "to": dstp, "ok": false, "msg": "移动失败：" + _str(e)})
+        }
+    }
+    if gOrg.logIdx >= 0 {
+        Array[Dict] logs = org_log_read()
+        if gOrg.logIdx >= 0 and gOrg.logIdx < logs.len() {
+            logs[gOrg.logIdx]["moves"] = gOrg.moves
+            org_log_write(logs)
+        }
+    }
+    if gOrg.planPos >= gOrg.plan.len() {
+        if gOrg.logIdx >= 0 {
+            Array[Dict] logs = org_log_read()
+            if gOrg.logIdx >= 0 and gOrg.logIdx < logs.len() {
+                logs[gOrg.logIdx]["moves"] = gOrg.moves
+                logs[gOrg.logIdx]["done"] = true
+                org_log_write(logs)
+            }
+        }
+        gOrg.active = false
+        gOrg.finished = true
+    }
+}
+
+export func organize_job_status(): Dict {
+    if gOrg.active { org_step() }
+    Array[Dict] rowsOut = []
+    if gOrg.finished and gOrg.mode == "preview" {
+        for gOrg.plan to r { rowsOut.add(r) }
+    }
+    Array[Dict] resOut = []
+    if gOrg.mode == "apply" {
+        for gOrg.results to r { resOut.add(r) }
+    }
+    return {ok: true, active: gOrg.active, finished: gOrg.finished, error: gOrg.error, mode: gOrg.mode,
+            total: gOrg.total, done: gOrg.done, changes: gOrg.changes, conflicts: gOrg.conflicts,
+            rows: rowsOut, moved: gOrg.okCount, failed: gOrg.failCount, fails: gOrg.fails, results: resOut}
+}
+
+export func organize_start(string rootPath, string pathTpl, string nameTpl, bool onlyHistory, string mode): Dict {
+    return org_start(rootPath, pathTpl, nameTpl, onlyHistory, mode)
+}
+
+// 旧同步版本（保留兼容）
 export func organize_preview(string rootPath, string pathTpl, string nameTpl, bool onlyHistory): Dict {
     string err = ntpl.validate(pathTpl)
     if err != "" { return {ok: false, error: "目录模板错误：" + err} }
@@ -1529,42 +1806,6 @@ export func organize_preview(string rootPath, string pathTpl, string nameTpl, bo
     return {ok: true, rows: out, changes: change, conflicts: conflict}
 }
 
-func move_sidecars(string oldPath, string newPath) {
-    Array[string] sides = [lrc_path_of(oldPath), cover_path_of(oldPath)]
-    for sides to sp {
-        if not files.exists(sp) { continue }
-        string e = dirs.extname(sp)
-        string dst = dirs.join(dirs.dirname(newPath), stem_of(newPath) + e)
-        try {
-            if not files.exists(dst) { dirs.rename(sp, dst) }
-        } catch e2 {
-            print("[warn] 旁车移动失败：" + sp + "\n")
-        }
-    }
-}
-
-func save_undo(Array[Dict] moves) {
-    string p = dirs.join(st.data_dir(), "organize-log.json")
-    Array[Dict] all = []
-    if files.exists(p) {
-        try {
-            var v = jsons.read_file(p)
-            if v is Dict => d {
-                var arr = d.get("logs", [])
-                if arr is Array => a0 {
-                    for a0 to x { if x is Dict => xd { all.add(xd) } }
-                }
-            }
-        } catch e {
-            all = []
-        }
-    }
-    int secs = times.now()
-    all.add({time: times.format(secs, "%Y-%m-%d %H:%M:%S"), moves: moves})
-    while all.len() > 30 { all.remove(0) }
-    try { jsons.write_file(p, {version: 1, logs: all}) } catch e { print("[warn] 写整理日志失败\n") }
-}
-
 export func organize_apply(string rootPath, string pathTpl, string nameTpl, bool onlyHistory): Dict {
     Dict pv = organize_preview(rootPath, pathTpl, nameTpl, onlyHistory)
     if not _is_true(pv.get("ok", false)) { return pv }
@@ -1590,7 +1831,7 @@ export func organize_apply(string rootPath, string pathTpl, string nameTpl, bool
                     moves.add({"old": srcp, "new": dstp})
                     okRows.add(rd)
                 } catch e {
-                    fails.add({"from": srcp, "to": dstp, error: _str(e)})
+                    fails.add({"from": srcp, "to": dstp, "error": _str(e)})
                 }
             }
         }
@@ -1599,21 +1840,15 @@ export func organize_apply(string rootPath, string pathTpl, string nameTpl, bool
     return {ok: true, moved: moves.len(), failed: fails.len(), fails: fails, rows: okRows}
 }
 
+func save_undo(Array[Dict] moves) {
+    Array[Dict] all = org_log_read()
+    all.add({time: times.format(times.now(), "%Y-%m-%d %H:%M:%S"), moves: moves, done: true})
+    while all.len() > 30 { all.remove(0) }
+    org_log_write(all)
+}
+
 export func organize_undo(): Dict {
-    string p = dirs.join(st.data_dir(), "organize-log.json")
-    if not files.exists(p) { return {ok: false, error: "没有可撤销的整理记录"} }
-    Array[Dict] logs = []
-    try {
-        var v = jsons.read_file(p)
-        if v is Dict => d {
-            var arr = d.get("logs", [])
-            if arr is Array => a0 {
-                for a0 to x { if x is Dict => xd { logs.add(xd) } }
-            }
-        }
-    } catch e {
-        return {ok: false, error: "整理日志损坏"}
-    }
+    Array[Dict] logs = org_log_read()
     if logs.len() == 0 { return {ok: false, error: "没有可撤销的整理记录"} }
     var last = logs[logs.len() - 1]
     Array[Dict] moves = []
@@ -1625,7 +1860,6 @@ export func organize_undo(): Dict {
     }
     int okN = 0
     int failN = 0
-    // 逆序还原
     int i = moves.len() - 1
     while i >= 0 {
         string oldp = _str(moves[i].get("old", ""))
@@ -1646,7 +1880,7 @@ export func organize_undo(): Dict {
         i = i - 1
     }
     logs.remove(logs.len() - 1)
-    try { jsons.write_file(p, {version: 1, logs: logs}) } catch e { print("[warn] 写整理日志失败\n") }
+    org_log_write(logs)
     return {ok: true, restored: okN, failed: failN}
 }
 

@@ -1,6 +1,6 @@
 # LenoMusic-Web
 
-> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.3**。
+> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.4**。
 
 LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的**社区非官方飞牛 NAS 版**，复用其 Leno 原生下载与整理核心，并参考 [Deen 音乐下载器](https://github.com/chongya369/music-downloader) 的 Web / Docker / fnOS 工程思路，做一个适合放在 NAS 上长期运行的 Web 版。本仓库保留原 LICENSE 与版权声明，不代表上游官方发布。
 
@@ -14,7 +14,7 @@ LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoM
 - **体检与补全**：按歌曲聚合体检结果（音频质量 / 歌词 / 封面 / 标签 / 重复），支持按类型 / 关键词筛选与全选，可忽略某首歌某类问题不再提示；缺失歌词查询 LRCLIB、缺失封面匹配 iTunes；补全为后台分批队列（可暂停 / 继续 / 取消，重启可续），默认只写 `.lrc` + `.jpg` 旁车，可选内嵌（MP3 / FLAC，修改前备份）。
 - **音质升级**：单一入口「检查音质升级」，后台多平台检索更高音质候选并按歌曲列出（可改选、试听后再升级），原文件自动备份到 `.recycle/upgrade-backup` 后替换。
 - **歌曲信息补全**：多平台对比歌名 / 歌手 / 专辑，由你选择采用哪个平台的信息，默认只记录到本地库（`data/musicmeta.json`，不改音频文件），整理命名模板会优先使用。
-- **整理与迁移**：目录模板（平铺 / 按歌手 / 按歌手+专辑 / 按平台 / 按歌单 / 按年 / 按年月）与文件名模板，空值自动省略（不再出现 `[]`），先预览再执行，支持冲突提示与一键撤销。
+- **整理与迁移**：目录模板（平铺 / 按歌手 / 按歌手+专辑 / 按平台 / 按歌单 / 按年 / 按年月）与文件名模板，空值自动省略（不再出现 `[]`）；预览与执行都在后台分片运行并显示进度，同名目标自动加序号不覆盖，逐条显示成功/失败原因，执行中实时保存撤销记录，可一键撤销。
 - **回收站**：删除 / 查重统一进入 `.recycle/日期/`，写入 `.nomedia` 与 `.plexignore`，可还原 / 清空（保留 30 天建议）。
 - **界面**：黑白极简风格，桌面 / 飞牛子窗口 / 手机 App 响应式适配，无外部 CDN 依赖。
 - **部署**：Docker Compose（ghcr.io 镜像）、docker run、飞牛 fpk（x86，统一网关接入，手机 App / 远程可访问，见 `docs/DEPLOY-fnOS.md`）。

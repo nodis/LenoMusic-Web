@@ -401,9 +401,18 @@ td.no-wrap{white-space:nowrap}
             <div class="row">
               <button class="btn primary" id="btnHealthRun">开始体检</button>
               <input type="text" id="healthKw" placeholder="筛选歌名 / 歌手" style="width:140px">
+              <select id="healthCat" title="按问题类型筛选">
+                <option value="all">全部问题</option>
+                <option value="audio">音频质量</option>
+                <option value="lyric">歌词</option>
+                <option value="cover">封面</option>
+                <option value="tag">标签</option>
+                <option value="dup">重复</option>
+              </select>
               <label class="ck"><input type="checkbox" id="healthFixOnly"> 只看可补全</label>
               <button class="btn sm" id="btnHealthCheckAll">全选当前</button>
               <button class="btn sm" id="btnHealthUncheckAll">清空勾选</button>
+              <span class="muted" id="healthSelCount">已选 0 首</span>
               <span class="muted" id="healthInfo">体检会读取音频标签，文件较多时请稍候</span>
             </div>
             <div class="row" style="margin-top:10px">
@@ -428,7 +437,7 @@ td.no-wrap{white-space:nowrap}
           </div>
           <div class="tbl-wrap">
             <table>
-              <thead><tr><th style="width:32px"></th><th>曲目</th><th>问题</th><th>级别</th><th>操作</th></tr></thead>
+              <thead><tr><th style="width:32px"><input type="checkbox" id="healthCheckAll" title="全选当前筛选结果"></th><th>曲目</th><th>问题</th><th>级别</th><th>操作</th></tr></thead>
               <tbody id="healthBody"><tr><td colspan="5" class="empty">点「开始体检」</td></tr></tbody>
             </table>
           </div>
@@ -487,6 +496,10 @@ td.no-wrap{white-space:nowrap}
                 <button class="btn" id="btnOrgApply" disabled>执行整理</button>
                 <button class="btn" id="btnOrgUndo">撤销上次整理</button>
                 <span class="muted" id="orgInfo">先预览，确认后再执行</span>
+              </div>
+              <div class="row hidden" id="orgProgressRow" style="margin-top:10px">
+                <span class="muted" id="orgProgressTxt"></span>
+                <span class="bar" style="width:220px"><i id="orgBar" style="width:0"></i></span>
               </div>
             </div>
           </div>
@@ -1445,7 +1458,7 @@ function renderHealth(){
   const rows=healthFiltered();
   S.healthFiltered=rows;
   const tb=$('healthBody');
-  if(!rows.length){ tb.innerHTML='<tr><td colspan="5" class="empty">没有符合条件的问题歌曲</td></tr>'; return; }
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="5" class="empty">没有符合条件的问题歌曲</td></tr>'; $('healthSelCount').textContent='已选 '+S.healthSel.size+' 首'; const ha0=$('healthCheckAll'); if(ha0){ ha0.checked=false; ha0.indeterminate=false; } return; }
   if(!S.healthShow || S.healthShow<50) S.healthShow=150;
   const shown=rows.slice(0,S.healthShow);
   const more=rows.length-shown.length;
@@ -1478,6 +1491,9 @@ function renderHealth(){
     if(s){ s.issues=(s.issues||[]).filter(x=>x.cat!==cat); if(!s.issues.length) S.healthSongs=S.healthSongs.filter(x=>x.path!==path); }
     renderHealth();
   });
+  $('healthSelCount').textContent='已选 '+S.healthSel.size+' 首';
+  const ha=$('healthCheckAll');
+  if(ha){ ha.checked = rows.length>0 && rows.every(x=>S.healthSel.has(x.path)); ha.indeterminate = !ha.checked && rows.some(x=>S.healthSel.has(x.path)); }
 }
 async function runComplete(paths){
   if(!paths.length){ toast('没有可补全的文件（歌词 / 封面缺失才可补全）'); return; }
@@ -1684,27 +1700,84 @@ async function refreshTplPreview(){
   $('orgPreview').textContent=d.ok?((d.dir?d.dir+'/':'')+d.filename):(d.error||'—');
 }
 let orgRows=[];
+let orgTimer=null;
 async function orgPreview(){
   const root=$('libRoot').value; if(!root){ toast('请先添加根目录'); return; }
+  if(orgTimer) return;
+  $('btnOrgPreview').disabled=true; $('btnOrgApply').disabled=true;
+  $('orgProgressRow').classList.remove('hidden');
+  $('orgBar').style.width='0';
+  $('orgProgressTxt').textContent='正在准备预览…';
   const d=await post('/api/organize/preview',{root, pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked});
-  if(!d.ok){ toast(d.error||'预览失败'); return; }
-  orgRows=d.rows||[];
-  $('orgInfo').textContent='将移动 '+d.changes+' 个文件'+(d.conflicts?('，其中 '+d.conflicts+' 个目标已存在'):'');
+  if(!d.ok){ $('btnOrgPreview').disabled=false; $('orgProgressRow').classList.add('hidden'); toast(d.error||'预览失败'); $('orgInfo').textContent=d.error||'预览失败'; return; }
+  $('orgProgressTxt').textContent='预览中 0 / '+d.total+'…';
+  orgTimer=setInterval(pollOrgPreview, 500);
+  pollOrgPreview();
+}
+async function pollOrgPreview(){
+  const s=await api('/api/organize/status');
+  if(!s.ok) return;
+  if(s.active){
+    const pct=s.total?Math.round(s.done*100/s.total):0;
+    $('orgBar').style.width=pct+'%';
+    $('orgProgressTxt').textContent='预览中 '+s.done+' / '+s.total+'（后台读取文件信息，可稍候）';
+    return;
+  }
+  if(orgTimer){ clearInterval(orgTimer); orgTimer=null; }
+  $('btnOrgPreview').disabled=false;
+  $('orgProgressRow').classList.add('hidden');
+  if(s.error){ toast(s.error); $('orgInfo').textContent=s.error; return; }
+  if(s.mode!=='preview'){ return; }
+  orgRows=(s.rows||[]);
+  $('orgInfo').textContent='将移动 '+s.changes+' 个文件'+(s.conflicts?('，其中 '+s.conflicts+' 个目标已存在（执行时会自动加序号 (2) 避免覆盖）'):'');
   $('btnOrgApply').disabled=!orgRows.length;
   const tb=$('orgBody');
   if(!orgRows.length){ tb.innerHTML='<tr><td colspan="3" class="empty">没有需要移动的文件</td></tr>'; return; }
-  tb.innerHTML=orgRows.map(r=>`<tr><td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
+  const shown=orgRows.slice(0,300);
+  tb.innerHTML=shown.map(r=>`<tr><td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
     <td class="title-cell mono" title="${esc(r.to)}">${esc(r.to)}</td>
-    <td>${r.conflict?'<span class="badge warn">目标已存在</span>':(r.inHistory?'<span class="badge ok">有下载历史</span>':'<span class="badge gray">本地存量</span>')}</td></tr>`).join('');
+    <td>${r.conflict?'<span class="badge warn">目标已存在（将加序号）</span>':(r.inHistory?'<span class="badge ok">有下载历史</span>':'<span class="badge gray">本地存量</span>')}</td></tr>`).join('')
+    + (orgRows.length>shown.length?`<tr><td colspan="3" class="empty">仅显示前 ${shown.length} 项（共 ${orgRows.length} 项）</td></tr>`:'');
 }
 async function orgApply(){
   if(!orgRows.length){ toast('先预览'); return; }
+  if(orgTimer) return;
   if(!confirm('将移动 '+orgRows.length+' 个文件到模板目录（可撤销），继续？')) return;
   const root=$('libRoot').value;
+  $('btnOrgApply').disabled=true; $('btnOrgPreview').disabled=true;
+  $('orgProgressRow').classList.remove('hidden');
+  $('orgBar').style.width='0';
+  $('orgProgressTxt').textContent='正在启动整理…';
   const d=await post('/api/organize/apply',{root, pathTpl:$('orgPathTpl').value, nameTpl:$('orgNameTpl').value, onlyHistory:$('orgOnlyHist').checked});
-  if(!d.ok){ toast(d.error||'整理失败'); return; }
-  toast('已整理 '+d.moved+' 个文件'+(d.failed?('，失败 '+d.failed+' 个'):''));
-  orgRows=[]; $('orgBody').innerHTML='<tr><td colspan="3" class="empty">整理完成</td></tr>'; $('btnOrgApply').disabled=true;
+  if(!d.ok){ $('btnOrgApply').disabled=false; $('btnOrgPreview').disabled=false; $('orgProgressRow').classList.add('hidden'); toast(d.error||'整理失败'); return; }
+  orgTimer=setInterval(pollOrgApply, 500);
+  pollOrgApply();
+}
+async function pollOrgApply(){
+  const s=await api('/api/organize/status');
+  if(!s.ok) return;
+  if(s.active){
+    const pct=s.total?Math.round(s.done*100/s.total):0;
+    $('orgBar').style.width=pct+'%';
+    $('orgProgressTxt').textContent='整理中 '+s.done+' / '+s.total+' · 成功 '+s.moved+' 失败 '+s.failed;
+    return;
+  }
+  if(orgTimer){ clearInterval(orgTimer); orgTimer=null; }
+  $('orgProgressRow').classList.add('hidden');
+  $('btnOrgPreview').disabled=false;
+  if(s.error){ toast(s.error); $('orgInfo').textContent=s.error; return; }
+  if(s.mode!=='apply') return;
+  const res=s.results||[];
+  $('orgInfo').textContent='整理完成：成功 '+s.moved+' 个，失败 '+s.failed+' 个';
+  const tb=$('orgBody');
+  if(!res.length){ tb.innerHTML='<tr><td colspan="3" class="empty">没有需要移动的文件</td></tr>'; }
+  else {
+    tb.innerHTML=res.map(r=>`<tr><td class="title-cell mono" title="${esc(r.from)}">${esc(r.from)}</td>
+      <td class="title-cell mono" title="${esc(r.to)}">${esc(r.to)}</td>
+      <td>${r.ok?'<span class="badge ok">已移动</span>':'<span class="badge bad">失败：'+esc(r.msg||'')+'</span>'}</td></tr>`).join('');
+  }
+  toast('整理完成：成功 '+s.moved+' 个'+(s.failed?('，失败 '+s.failed+' 个（原因见列表）'):''));
+  orgRows=[]; $('btnOrgApply').disabled=true;
   libScan();
 }
 async function orgUndo(){
@@ -1806,9 +1879,13 @@ function closeAudio(){ $('player').pause(); $('audioBar').classList.add('hidden'
 
 // ===== 事件绑定 =====
 $('loginForm').onsubmit=doLogin;
+function syncHealthCatCards(){
+  document.querySelectorAll('.stats .stat').forEach(x=>x.classList.toggle('active', x.dataset.cat===S.healthCat));
+  if($('healthCat')) $('healthCat').value=S.healthCat||'all';
+}
 document.querySelectorAll('.stats .stat').forEach(el=>el.onclick=()=>{
-  document.querySelectorAll('.stats .stat').forEach(x=>x.classList.remove('active'));
-  el.classList.add('active'); S.healthCat=el.dataset.cat; renderHealth();
+  S.healthCat=el.dataset.cat||'all'; S.healthShow=150;
+  syncHealthCatCards(); renderHealth();
 });
 $('btnSearch').onclick=doSearch;
 $('q').addEventListener('keydown',e=>{ if(e.key==='Enter') doSearch(); });
@@ -1846,6 +1923,8 @@ $('btnRootsManage').onclick=()=>{ document.querySelector('#nav button[data-tab="
 $('btnHealthRun').onclick=runHealth;
 $('healthKw').oninput=()=>{ S.healthShow=150; renderHealth(); };
 $('healthFixOnly').onchange=()=>{ S.healthShow=150; renderHealth(); };
+$('healthCat').onchange=()=>{ S.healthCat=$('healthCat').value; S.healthShow=150; syncHealthCatCards(); renderHealth(); };
+$('healthCheckAll').onchange=()=>{ const rows=S.healthFiltered||healthFiltered(); if($('healthCheckAll').checked){ rows.forEach(x=>S.healthSel.add(x.path)); } else { rows.forEach(x=>S.healthSel.delete(x.path)); } renderHealth(); };
 $('btnHealthCheckAll').onclick=()=>{ const rows=S.healthFiltered||healthFiltered(); rows.forEach(x=>S.healthSel.add(x.path)); renderHealth(); };
 $('btnHealthUncheckAll').onclick=()=>{ S.healthSel.clear(); renderHealth(); };
 $('btnCompSelected').onclick=()=>{ const sel=Array.from(S.healthSel).map(p=>S.healthSongs.find(x=>x.path===p)).filter(Boolean); const ps=sel.filter(s=>songHasMissing(s)).map(s=>s.path); if(!ps.length){ toast('所选歌曲里没有缺失歌词/封面的'); return; } runComplete(ps); };
