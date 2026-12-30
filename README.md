@@ -47,7 +47,7 @@ docker run -d --name lenomusic-web \
 
 ### 飞牛 fnOS（fpk）
 
-见 `docs/DEPLOY-fnOS.md`；应用商店文案见 `docs/STORE.md`。
+见 `docs/DEPLOY-fnOS.md`。
 
 ## 环境变量
 
@@ -96,4 +96,5 @@ Apache-2.0（见 `LICENSE` 与 `NOTICE`）。本项目仅供个人学习与测�
 
 - [隐私政策](./PRIVACY.md)
 - [用户协议与免责声明](./TERMS.md)
-- [法务说明与对外说辞](./docs/LEGAL.md)
+
+使用边界：不提供 VIP 破解、付费墙绕过或 DRM 规避；不登录或保存任何音乐平台的账号、Cookie、Token；不内置平台商标与 Logo；不存储、不分发音乐内容，仅做公开检索与个人音乐库整理。下载内容版权归权利人所有，请于 24 小时内自行删除，不得传播或商用。若权利人认为本项目处理不妥，可通过 [Issue](https://github.com/nodis/LenoMusic-Web/issues) 联系，核实后我们会及时调整或下线相关功能。
