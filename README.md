@@ -4,6 +4,12 @@
 
 LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的**社区非官方飞牛 NAS 版**，复用其 Leno 原生下载与整理核心，并参考 [Deen 音乐下载器](https://github.com/chongya369/music-downloader) 的 Web / Docker / fnOS 工程思路，做一个适合放在 NAS 上长期运行的 Web 版。本仓库保留原 LICENSE 与版权声明，不代表上游官方发布。
 
+## 版权与归属
+
+- 本项目是 **社区非官方项目**，基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的开源核心构建，**不是 LenoMusic 官方发布**，与上游作者无隶属或背书关系。
+- 严格遵循 Apache License 2.0：保留上游 `LICENSE`、`NOTICE` 与版权声明；复用的 `core/` 模块保留原版权头；本项目新增代码同样以 Apache-2.0 发布。
+- 上游 LenoMusic：https://github.com/cheng8214/LenoMusic
+
 ## 特点
 
 - **免平台账号**：不需要 QQ 音乐 / 网易云 / 酷狗 / 酷我账号，不保存 Cookie / Token；不破解 VIP 与 DRM。
@@ -76,7 +82,7 @@ LenoMusic-Web/
 ├── fnos/               # 飞牛 fpk 项目（manifest / cmd / config / wizard / app / 图标）
 ├── Dockerfile, docker-compose.yml
 ├── PRIVACY.md / TERMS.md  # 隐私政策 / 用户协议与免责声明
-├── docs/               # 方案、部署、商店文案、法律声明
+├── docs/               # 部署说明（DEPLOY-fnOS.md）与截图
 └── .github/workflows/  # ghcr 镜像 / Release
 ```
 

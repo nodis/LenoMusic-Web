@@ -25,6 +25,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          append_body: |
+            ---
+            **LenoMusic-Web 是社区非官方项目，基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）构建，与上游官方无关；保留上游 LICENSE、NOTICE 与版权声明。**
           files: |
             release-assets/lenomusic-web-linux-x64
             release-assets/lenomusic-web-public.zip
