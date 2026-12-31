@@ -1,20 +1,31 @@
 #!/bin/sh
 # LenoMusic-Web 安装后钩子：把安装向导填写的端口写入 etc/lenomusic-web.conf，
 # 供 cmd/main 启动时读取（向导值不保证在所有生命周期阶段都作为环境变量提供）。
+# 端口非法时写入用户可见错误并让安装失败，避免「向导值」与「实际监听端口」不一致。
 set -u
 TRIM_PKGETC="${TRIM_PKGETC:-}"
+TRIM_TEMP_LOGFILE="${TRIM_TEMP_LOGFILE:-}"
 if [ -z "$TRIM_PKGETC" ]; then exit 0; fi
 port="${wizard_port:-}"
+port=$(printf '%s' "$port" | tr -d '[:space:]')
+# 空值 = 未填写，按默认 18333 处理（cmd/main 会回退到默认端口）
+if [ -z "$port" ]; then exit 0; fi
 case "$port" in
-  ''|*[!0-9]*) port="" ;;
+  *[!0-9]*)
+    [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口只能填写数字（当前填写：${port}），请重新安装并填写 1024–65535 之间的端口。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+    ;;
 esac
-if [ -n "$port" ] && { [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; }; then
-  port=""
+if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+  [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口 ${port} 超出范围（1024–65535），请重新安装并填写该范围内的端口。" > "$TRIM_TEMP_LOGFILE"
+  exit 1
 fi
-[ -n "$port" ] || exit 0
 CONF_FILE="${TRIM_PKGETC}/lenomusic-web.conf"
 mkdir -p "$TRIM_PKGETC" 2>/dev/null || true
 if printf 'PORT=%s\n' "$port" > "${CONF_FILE}.tmp" 2>/dev/null && mv "${CONF_FILE}.tmp" "$CONF_FILE" 2>/dev/null; then
   echo "LenoMusic-Web: 已记录服务端口 ${port}"
+else
+  [ -n "$TRIM_TEMP_LOGFILE" ] && echo "写入服务端口配置失败，请检查应用配置目录权限后重试。" > "$TRIM_TEMP_LOGFILE"
+  exit 1
 fi
 exit 0
