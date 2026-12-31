@@ -1,7 +1,7 @@
 appname               = lenomusic-web
 version               = 0.2.7
 display_name          = LenoMusic无损音乐下载器
-desc                  = LenoMusic无损音乐下载器（音乐下载/无损音乐下载，社区非官方飞牛 NAS 版，基于 cheng8214/LenoMusic）：多音源公开搜索与试听、下载队列与历史、导入歌单批量匹配（支持历史复用与后台低速防风控匹配）、多根目录音乐库、按歌曲聚合的体检与忽略、歌词封面补全（后台分批可暂停续跑）、多平台音质升级候选试听与备份替换、歌曲信息多平台补全、整理标准与幂等整理、重复歌曲检测、回收站。仅用于个人学习与测试，不破解 VIP/DRM，不内置平台商标。<a href="https://github.com/nodis/LenoMusic-Web">开源仓库：github.com/nodis/LenoMusic-Web</a>；问题反馈与功能建议：<a href="https://github.com/nodis/LenoMusic-Web/issues">提交反馈</a>
+desc                  = LenoMusic无损音乐下载器（音乐下载/无损音乐下载，社区非官方飞牛 NAS 版，基于 cheng8214/LenoMusic）：多音源公开搜索与试听、下载队列与历史、导入歌单批量匹配（支持历史复用与后台低速防风控匹配）、多根目录音乐库、按歌曲聚合的体检与忽略、歌词封面补全（后台分批可暂停续跑）、多平台音质升级候选试听与备份替换、歌曲信息多平台补全、整理标准与幂等整理、重复歌曲检测、回收站。仅用于个人学习与测试，不破解 VIP/DRM，不内置平台商标。<a href="https://github.com/nodis/LenoMusic-Web">开源仓库：github.com/nodis/LenoMusic-Web</a>；问题反馈与功能建议：<a href="https://f.wps.cn/g/XibGe01a/">提交反馈</a>
 platform              = x86
 source                = thirdparty
 maintainer            = 白起(nodis)

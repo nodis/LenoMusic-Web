@@ -25,8 +25,7 @@ import "./diag_log.leno" as lg
 export const string APP_VERSION = "0.2.7"
 
 // 问题反馈入口（金山文档智能表单，匿名免登录）。集中定义一处：前端「设置 → 关于」与 fnos/manifest 的 desc 同源。
-// 待老板提供短链（形如 https://f.wps.cn/w/xxxx）后替换此处，并同步 fnos/manifest 的 desc 链接。
-export const string FEEDBACK_URL = "https://github.com/nodis/LenoMusic-Web/issues"
+export const string FEEDBACK_URL = "https://f.wps.cn/g/XibGe01a/"
 
 // 任务行下标
 export const int T_ID = 0
