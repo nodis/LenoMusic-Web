@@ -38,6 +38,7 @@ fi
 
 # 新端口占用检查（写入前先查，避免改坏配置）
 hex=$(printf '%04X' "$port" 2>/dev/null)
+command -v awk >/dev/null 2>&1 || hex=""
 in_use=0
 if [ -n "$hex" ]; then
   for f in /proc/net/tcp /proc/net/tcp6; do

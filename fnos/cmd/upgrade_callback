@@ -1,3 +1,51 @@
 #!/bin/sh
-# LenoMusic-Web 生命周期钩子：无需额外处理
+# LenoMusic-Web 升级后钩子：记录升级向导填写的服务端口（留空/非法时保持原端口或默认 18333），
+# 保证 manifest 的 service_port = ${wizard_port} 与 cmd/main 实际监听端口一致。
+set -u
+TRIM_PKGETC="${TRIM_PKGETC:-}"
+TRIM_TEMP_LOGFILE="${TRIM_TEMP_LOGFILE:-}"
+if [ -z "$TRIM_PKGETC" ]; then exit 0; fi
+CONF_FILE="${TRIM_PKGETC}/lenomusic-web.conf"
+
+old_port=""
+if [ -r "$CONF_FILE" ]; then
+  while IFS='=' read -r _k _v; do
+    if [ "$_k" = "PORT" ]; then old_port="$_v"; fi
+  done < "$CONF_FILE"
+fi
+case "$old_port" in
+  ''|*[!0-9]*) old_port="" ;;
+esac
+if [ -n "$old_port" ] && { [ "$old_port" -lt 1024 ] || [ "$old_port" -gt 65535 ]; }; then
+  old_port=""
+fi
+
+port="${wizard_port:-}"
+port=$(printf '%s' "$port" | tr -d '[:space:]')
+if [ -n "$port" ]; then
+  case "$port" in
+    *[!0-9]*)
+      [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口只能填写数字（当前填写：${port}），请重新升级并填写 1024–65535 之间的端口。" > "$TRIM_TEMP_LOGFILE"
+      exit 1
+      ;;
+  esac
+  if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+    [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口 ${port} 超出范围（1024–65535），请重新升级并填写该范围内的端口。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+  fi
+else
+  if [ -n "$old_port" ]; then port="$old_port"; else port="18333"; fi
+fi
+
+if [ "$port" = "$old_port" ]; then
+  # 端口未变化：配置已存在则不动，缺失则补写
+  [ -r "$CONF_FILE" ] && exit 0
+fi
+mkdir -p "$TRIM_PKGETC" 2>/dev/null || true
+if printf 'PORT=%s\n' "$port" > "${CONF_FILE}.tmp" 2>/dev/null && mv "${CONF_FILE}.tmp" "$CONF_FILE" 2>/dev/null; then
+  echo "LenoMusic-Web: 升级后服务端口 ${port}"
+else
+  [ -n "$TRIM_TEMP_LOGFILE" ] && echo "写入服务端口配置失败，请检查应用配置目录权限后重试。" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
 exit 0

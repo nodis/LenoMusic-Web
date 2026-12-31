@@ -62,6 +62,7 @@ resolve_port
 
 # 端口监听探测：直接读 /proc/net/tcp，不经过 HTTP，单线程服务繁忙时也能正确判活
 net_probe_available() {
+  command -v awk >/dev/null 2>&1 || return 1
   [ -r /proc/net/tcp ] || [ -r /proc/net/tcp6 ]
 }
 
