@@ -22,6 +22,7 @@ import "../core/playlist_link.leno" as pl
 import "../core/songrow.leno" as srow
 import "../core/dl_engine.leno" as eng
 export const string GATEWAY_PREFIX = "/app/lenomusic-web"
+var gPort = 8080
 import "../core/library.leno" as lib
 
 // ==================== 小工具 ====================
@@ -118,7 +119,75 @@ func h_config(Dict req): Dict {
     for eng.sources() to s {
         srcs.add({id: s[0], name: s[1], available: s[2] == "1", desc: s[3]})
     }
-    return http.json({ok: true, version: st.APP_VERSION, feedbackUrl: st.FEEDBACK_URL, sources: srcs, settings: st.settings_dict()})
+    return http.json({ok: true, version: st.APP_VERSION, feedbackUrl: st.FEEDBACK_URL, port: gPort, sources: srcs, settings: st.settings_dict()})
+}
+
+// ==================== 端口占用检测（0.2.8） ====================
+// 应用中心配置向导不支持自定义「测试」按钮，因此在应用内「设置 → 关于」提供检测入口；
+// 同时安装/升级/配置回调也会在写入前检测端口占用并给出明确失败原因。
+func hex4(int n): string {
+    string digs = "0123456789ABCDEF"
+    int a = (n / 4096) % 16
+    int b = (n / 256) % 16
+    int c = (n / 16) % 16
+    int d = n % 16
+    return digs.slice(a, a) + digs.slice(b, b) + digs.slice(c, c) + digs.slice(d, d)
+}
+
+func ws_tokens(string s): Array[string] {
+    Array[string] out = []
+    string cur = ""
+    int i = 0
+    while i < s.len() {
+        string ch = s.slice(i, i)
+        if ch == " " or ch == "\t" {
+            if cur != "" { out.add(cur); cur = "" }
+        } else {
+            cur = cur + ch
+        }
+        i = i + 1
+    }
+    if cur != "" { out.add(cur) }
+    return out
+}
+
+// 读 /proc/net/tcp 与 tcp6 的 LISTEN(0A) 记录
+func port_in_use(int p): bool {
+    string want = hex4(p)
+    Array[string] paths = ["/proc/net/tcp", "/proc/net/tcp6"]
+    for paths to fp0 {
+        string raw = ""
+        try { raw = files.read(_str(fp0)) } catch e { raw = "" }
+        if raw == "" { continue }
+        for raw.split("\n") to ln0 {
+            string ln = _str(ln0).trim()
+            if ln == "" { continue }
+            Array[string] tk = ws_tokens(ln)
+            if tk.len() < 4 { continue }
+            if _str(tk[3]) != "0A" { continue }
+            string local = _str(tk[1])
+            int L = local.len()
+            if L >= 4 {
+                if local.slice(L - 4, L - 1) == want { return true }
+            }
+        }
+    }
+    return false
+}
+
+func h_port_check(Dict req): Dict {
+    int p = http.queryInt(req, "port", 0)
+    if p < 1024 or p > 65535 { return http.jsonStatus(400, {ok: false, error: "端口需为 1024–65535 之间的数字"}) }
+    bool self = p == gPort
+    bool inuse = false
+    if not self { inuse = port_in_use(p) }
+    string msg = "端口 " + _str(p) + " 当前未被占用，可以使用"
+    if self {
+        msg = "端口 " + _str(p) + " 正被当前 LenoMusic 服务使用（就是当前访问端口）"
+    } eif inuse {
+        msg = "端口 " + _str(p) + " 已被其他服务占用，请换一个端口"
+    }
+    return http.json({ok: true, port: p, available: (not self) and (not inuse), current: self, in_use: (self or inuse), message: msg})
 }
 
 func h_search(Dict req): Dict {
@@ -265,28 +334,39 @@ func h_settings_get(Dict req): Dict {
 
 func h_settings_save(Dict req): Dict {
     Dict body = req_json(req)
-    // ★ 0.2.7（FB-009/FIX-01）：保存位置只接受「默认下载目录」或「已添加的可写音乐库根目录（含其子目录）」
+    // ★ 0.2.8：保存位置可选「默认下载目录」「任意已授权的存储卷内目录（自动登记为根目录）」或已有可写根目录。
+    //   只读根目录内、无权访问、无法创建的目录一律拒绝。
     string wantDir = ""
-    if body.has("outdir") {
+    bool hasOutdir = body.has("outdir")
+    if hasOutdir {
         wantDir = roots.clean_path(_str(body.get("outdir", "")))
         string defDir = roots.clean_path(st.out_dir())
         if wantDir == "" or wantDir == defDir { wantDir = defDir }
         if wantDir != defDir {
-            int ri = roots.owner_of(wantDir)
-            if ri < 0 { return bad("保存位置只能是默认下载目录或已添加的音乐库根目录（请先在「音乐库根目录」里添加该目录）") }
-            if roots.readonly_at(ri) { return bad("该目录是只读根目录，不能作为保存位置") }
+            bool absOk = wantDir.starts_with("/") or (wantDir.len() >= 3 and wantDir.slice(1, 1) == ":" and wantDir.slice(2, 2) == "/")
+            if not absOk { return bad("保存位置需为绝对路径（如 /vol1/1000/Music）") }
+            int ri0 = roots.owner_of(wantDir)
+            if ri0 >= 0 and roots.readonly_at(ri0) { return bad("该目录位于只读根目录内，不能作为保存位置") }
+            if not roots.is_allowed_path(wantDir) { return bad("保存位置只能选择存储卷（/vol*）内应用有权限访问的目录") }
             bool ex = false
             try { var so = dirs.stat(wantDir); ex = so.exists and so.is_dir } catch e { ex = false }
             if not ex {
-                try { dirs.mkdir_p(wantDir); ex = true } catch e2 { ex = false }
+                try {
+                    dirs.mkdir_p(wantDir)
+                    var so2 = dirs.stat(wantDir)
+                    ex = so2.exists and so2.is_dir
+                } catch e2 { ex = false }
             }
             if not ex { return bad("保存位置目录不存在且无法创建：" + wantDir) }
+            // 新建目录后再次按真实路径判断（可能落在只读根目录内）
+            int ri1 = roots.owner_of(wantDir)
+            if ri1 >= 0 and roots.readonly_at(ri1) { return bad("该目录位于只读根目录内，不能作为保存位置") }
         }
         body["outdir"] = wantDir
     }
     bool ok = st.save_settings(body)
-    if ok and wantDir != "" {
-        // ★ FIX-02：保存位置不在任何根目录里时，自动登记为音乐库根目录（名「下载目录」），下完就有根可看
+    if ok and hasOutdir {
+        // 保存位置不在任何根目录里时，自动登记为音乐库根目录（名「下载目录」），下完就有根可看
         if roots.owner_of(wantDir) < 0 {
             Dict ar = roots.add(wantDir, "下载目录", false)
             if not bool_of(ar.get("ok", false), false) { lg.warn("settings", "自动登记保存位置为根目录失败：" + _str(ar.get("error", ""))) }
@@ -999,7 +1079,6 @@ func rpost(Dict app, string path, any fn) {
 
 var gLastReqPath = ""
 var gLastReqAt = 0
-var gPort = 8080
 
 func build_app(): Dict {
     auth.ensure()
@@ -1053,6 +1132,7 @@ func build_app(): Dict {
     rpost(app, "/api/auth/password", h_password)
     rpost(app, "/api/auth/logout-all", h_logout_all)
     rget(app, "/api/config", h_config)
+    rget(app, "/api/port/check", h_port_check)
     rget(app, "/api/search", h_search)
     rget(app, "/api/search/start", h_search_start)
     rpost(app, "/api/search/start", h_search_start)

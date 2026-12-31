@@ -5,6 +5,19 @@ set -u
 TRIM_PKGETC="${TRIM_PKGETC:-}"
 TRIM_TEMP_LOGFILE="${TRIM_TEMP_LOGFILE:-}"
 if [ -z "$TRIM_PKGETC" ]; then exit 0; fi
+port_in_use() {
+  _p="$1"
+  _hex=$(printf '%04X' "$_p" 2>/dev/null) || return 1
+  [ -n "$_hex" ] || return 1
+  for _f in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$_f" ] || continue
+    while read -r _sl _local _rem _st _rest; do
+      [ "$_st" = "0A" ] || continue
+      case "$_local" in *:"$_hex") return 0;; esac
+    done < "$_f"
+  done
+  return 1
+}
 CONF_FILE="${TRIM_PKGETC}/lenomusic-web.conf"
 
 old_port=""
@@ -35,6 +48,11 @@ if [ -n "$port" ]; then
   fi
 else
   if [ -n "$old_port" ]; then port="$old_port"; else port="18333"; fi
+fi
+
+if [ "$port" != "$old_port" ] && [ -n "$old_port" ] && port_in_use "$port"; then
+  [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口 ${port} 已被其他服务占用，请重新升级并填写空闲端口（保持原端口 ${old_port} 也可以）。" > "$TRIM_TEMP_LOGFILE"
+  exit 1
 fi
 
 if [ "$port" = "$old_port" ]; then

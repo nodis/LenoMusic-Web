@@ -22,7 +22,7 @@ import "../core/match_score.leno" as ms
 import "../core/name_template.leno" as ntpl
 import "./diag_log.leno" as lg
 
-export const string APP_VERSION = "0.2.7"
+export const string APP_VERSION = "0.2.8"
 
 // 问题反馈入口（金山文档智能表单，匿名免登录）。集中定义一处：前端「设置 → 关于」与 fnos/manifest 的 desc 同源。
 export const string FEEDBACK_URL = "https://f.wps.cn/g/XibGe01a/"
@@ -307,6 +307,7 @@ export struct SearchJob {
     int limit = 20
     Array[Dict] stats = []
     Array[Array[string]] rows = []
+    string stage = ""
     Channel? ch = null
     Channel? cmd = null
     Thread? worker = null
@@ -353,43 +354,107 @@ func probe_rows_phase_b(Array[Array[string]] out, int budgetMs): Array[Array[str
     return out
 }
 
+// 0.2.8：单音源子线程入口。通过独立子通道收集错误，结果一次性发回协调线程。
+// 每个音源一个线程并行请求（不同平台各 1 次请求，不增加单平台频率 ⇒ 不额外触发风控）。
+func search_src_worker(string src, string kw, int limit, int capTo, Channel sub): int {
+    int st0 = _int(times.ms())
+    Array[Array[string]] rows = []
+    string err = ""
+    Channel lc = threads.channel(16)
+    try {
+        rows = eng.search_source_t(src, kw, limit, lc, capTo)
+    } catch e {
+        err = eng.errmsg(e)
+    }
+    var lm = lc.try_receive()
+    int guard = 0
+    while lm != null and guard < 20 {
+        if lm is Array => la {
+            if la.len() >= 5 and _str(la[0]) == "serror" and _str(la[4]) != "" { err = _str(la[4]) }
+        }
+        lm = lc.try_receive()
+        guard = guard + 1
+    }
+    string js = "[]"
+    try { js = jsons.encode(rows) } catch e2 { js = "[]" }
+    try {
+        sub.try_send(["srcdone", src, _str(_int(times.ms()) - st0), _str(rows.len()), js, err])
+    } catch e3 {
+        lg.warn("search", "sub send: " + _str(e3))
+    }
+    return 0
+}
+
 func search_worker(string kw, Array[string] srcs, int limit, int budgetMs, Channel ch, Channel cmd): int {
     int t0 = _int(times.ms())
     int deadline = t0 + budgetMs
     Array[Array[string]] all = []
     bool cancelled = false
+    Channel sub = threads.channel(64)
+    int started = 0
+    // 0.2.8：各音源并行启动（原先串行累加，4~5 个源最坏要几十秒）；谁先返回先展示谁。
     for srcs to s0 {
         string src = _str(s0)
-        var cm = cmd.try_receive()
-        if cm != null and _str(cm) == "cancel" { cancelled = true; break }
-        int remain = deadline - _int(times.ms())
-        if remain < 500 {
-            try { ch.try_send(["serror", src, "0", "0", "搜索总超时（已跳过该音源）"]) } catch e0 { lg.warn("search", "send: " + _str(e0)) }
-            continue
-        }
         // 单源超时：一般 8 秒；音乐库源接口本身就慢（实测 12–16 秒），单独放宽到 16 秒
         int cap = 8000
         if src == "yinyueku" { cap = 16000 }
+        int remain = deadline - _int(times.ms())
+        if remain < 500 { remain = 500 }
         int capTo = remain
         if capTo > cap { capTo = cap }
-        int st0 = _int(times.ms())
-        Array[Array[string]] rows = []
         try {
-            rows = eng.search_source_t(src, kw, limit, ch, capTo)
+            threads.start(search_src_worker, src, kw, limit, capTo, sub)
+            started = started + 1
         } catch e {
-            try { ch.try_send(["serror", src, "0", "0", eng.errmsg(e)]) } catch e1 { lg.warn("search", "send: " + _str(e1)) }
+            lg.warn("search", "start src=" + src + " 失败：" + eng.errmsg(e))
+            try { ch.try_send(["serror", src, "0", "0", "启动音源线程失败"]) } catch e1 { lg.warn("search", "send: " + _str(e1)) }
         }
-        for rows to r { all.add(r) }
-        try { ch.try_send(["src", src, _str(_int(times.ms()) - st0), _str(rows.len()), ""]) } catch e2 { lg.warn("search", "send: " + _str(e2)) }
+    }
+    int done = 0
+    while done < started {
+        var cm = cmd.try_receive()
+        while cm != null {
+            if _str(cm) == "cancel" { cancelled = true }
+            cm = cmd.try_receive()
+        }
+        if cancelled { break }
+        var m = sub.try_receive()
+        if m != null {
+            if m is Array => mv {
+                if mv.len() >= 6 and _str(mv[0]) == "srcdone" {
+                    string ssrc = _str(mv[1])
+                    int ems = _int(mv[2])
+                    int rn = _int(mv[3])
+                    Array[Array[string]] rows = decode_rows(_str(mv[4]))
+                    string err = _str(mv[5])
+                    if err != "" {
+                        try { ch.try_send(["serror", ssrc, "0", "0", err]) } catch e2 { lg.warn("search", "send: " + _str(e2)) }
+                    } else {
+                        try { ch.try_send(["src", ssrc, _str(ems), _str(rn), ""]) } catch e3 { lg.warn("search", "send: " + _str(e3)) }
+                    }
+                    for rows to r { all.add(r) }
+                    done = done + 1
+                    // 边搜边展示：每完成一个音源就推一次当前累计结果
+                    try { ch.try_send(["rows", jsons.encode(all), _str(done), _str(started)]) } catch e4 { lg.warn("search", "send rows: " + _str(e4)) }
+                }
+            }
+        } else {
+            sleep(50)
+        }
+        if _int(times.ms()) > deadline {
+            lg.warn("search", "总预算耗尽 done=" + _str(done) + "/" + _str(started))
+            break
+        }
     }
     if not cancelled and all.len() > 0 {
-        try { ch.try_send(["stage", "B", "0", "0", ""]) } catch e3 { lg.warn("search", "send: " + _str(e3)) }
-        try { all = probe_rows_phase_b(all, 4000) } catch e4 { lg.warn("search", "阶段B异常：" + eng.errmsg(e4)) }
+        try { ch.try_send(["stage", "B", "0", "0", ""]) } catch e5 { lg.warn("search", "send: " + _str(e5)) }
+        // 补全大小/直链限时 2.5 秒：界面先展示已拿到的结果，再回填补全后的版本
+        try { all = probe_rows_phase_b(all, 2500) } catch e6 { lg.warn("search", "阶段B异常：" + eng.errmsg(e6)) }
     }
     if cancelled {
-        try { ch.try_send(["cancelled", "", "0", "0", ""]) } catch e5 { lg.warn("search", "send: " + _str(e5)) }
+        try { ch.try_send(["cancelled", "", "0", "0", ""]) } catch e7 { lg.warn("search", "send: " + _str(e7)) }
     }
-    try { ch.try_send(["rows", jsons.encode(all), "0", "0", ""]) } catch e6 { lg.warn("search", "send: " + _str(e6)) }
+    try { ch.try_send(["rows", jsons.encode(all), "0", "0", ""]) } catch e8 { lg.warn("search", "send: " + _str(e8)) }
     return 0
 }
 
@@ -453,6 +518,8 @@ func drain_search(any chv) {
                     lg.warn("search", "src=" + _str(mv[1]) + " err=" + e5)
                 } eif kind == "rows" {
                     gSearch.rows = decode_rows(_str(mv[1]))
+                } eif kind == "stage" {
+                    gSearch.stage = _str(mv[1])
                 } eif kind == "cancelled" {
                     gSearch.cancelled = true
                 }
@@ -499,6 +566,7 @@ export func search_start(string kw, Array[string] srcs, int limit): Dict {
     gSearch.error = ""
     gSearch.stats = []
     gSearch.rows = []
+    gSearch.stage = ""
     gSearch.t0 = _int(times.ms())
     gSearch.took = 0
     gSearch.limit = limit
@@ -519,7 +587,7 @@ export func search_state(): Dict {
     poll_search()
     return {ok: true, id: gSearch.id, running: gSearch.running, done: gSearch.done,
             cancelled: gSearch.cancelled, took: gSearch.took, stats: gSearch.stats,
-            error: gSearch.error, rows: gSearch.rows}
+            stage: gSearch.stage, error: gSearch.error, rows: gSearch.rows}
 }
 
 export func row_dict(Array[string] r): Dict {

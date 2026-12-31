@@ -70,6 +70,21 @@ tbody tr:last-child td{border-bottom:0}
 tbody tr:hover{background:#FAFAFB}
 td.title-cell{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 td.no-wrap{white-space:nowrap}
+/* 搜索表：固定布局 + 省略号，列宽不再被长歌名/歌手挤爆 */
+table.search-table{table-layout:fixed}
+table.search-table th,table.search-table td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.search-table td.title-cell{max-width:none}
+table.search-table td.act-cell{overflow:visible}
+table.search-table th.c-chk{width:34px}
+table.search-table th.c-q{width:98px}
+table.search-table th.c-art{width:14%}
+table.search-table th.c-act{width:112px}
+@media (min-width:900px){
+  table.search-table th:nth-child(5){width:14%}
+  table.search-table th:nth-child(6){width:56px}
+  table.search-table th:nth-child(7){width:76px}
+  table.search-table th:nth-child(8){width:62px}
+}
 .cover{width:34px;height:34px;border-radius:5px;background:#EEF0F3;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;overflow:hidden;color:#9CA3AF;flex:0 0 34px}
 .cover img{width:100%;height:100%;object-fit:cover}
 .cover svg{width:16px;height:16px}
@@ -78,6 +93,7 @@ td.no-wrap{white-space:nowrap}
 .badge.flac,.badge.lossless{background:#FEF3C7;color:#B45309}
 .badge.hires{background:#E6F7F4;color:#0E9F8A}
 .badge.k320{background:#EEF2F7;color:#3B556E}
+.badge.k160{background:#E8F1FB;color:#1D4ED8}
 .badge.low{background:#F3F4F6;color:#6B7280}
 .badge.unknown{background:#F9FAFB;color:#9CA3AF}
 .badge.ok{background:#E6F7F4;color:#0E9F8A}
@@ -139,6 +155,7 @@ td.no-wrap{white-space:nowrap}
   .stats{grid-template-columns:repeat(3,1fr)}
 }
 .show-m{display:none}
+.show-s{display:none}
 @media (max-width:899px){
   .show-m{display:block}
   .app{flex-direction:column}
@@ -157,8 +174,21 @@ td.no-wrap{white-space:nowrap}
   th,td{padding:7px 8px}
   .tbl-wrap{border-radius:6px}
   .hide-m{display:none!important}
+  /* 搜索表：窄屏下隐藏列改为 0 宽折叠（保留 9 列栅格，避免分组行 colspan 撑出空列挤压歌名列） */
+  table.search-table th.hide-m,table.search-table td.hide-m{display:table-cell!important;width:0!important;max-width:0!important;padding:0!important;font-size:0!important;border-left:0;border-right:0}
   input.grow{min-width:120px}
   .audio-bar{left:8px;right:8px;bottom:64px}
+}
+/* 手机窄屏（<600px）：搜索表隐藏歌手列（歌手并入歌名下方副行），压缩固定列宽给歌名留空间 */
+@media (max-width:599px){
+  .show-s{display:inline}
+  .hide-s{display:none!important}
+  table.search-table th.hide-s,table.search-table td.hide-s{display:table-cell!important;width:0!important;max-width:0!important;padding:0!important;font-size:0!important;border-left:0;border-right:0}
+  table.search-table th.c-chk{width:26px}
+  table.search-table th.c-q{width:90px}
+  table.search-table th.c-act{width:104px}
+  table.search-table th,table.search-table td{padding:7px 6px}
+  table.search-table td.act-cell .btn.sm{padding:4px 7px}
 }
 </style>
 </head>
@@ -220,8 +250,8 @@ td.no-wrap{white-space:nowrap}
             </div>
           </div>
           <div class="tbl-wrap">
-            <table>
-              <thead><tr><th style="width:32px"></th><th>歌名</th><th>歌手</th><th class="hide-m">专辑</th><th class="hide-m">时长</th><th>音质</th><th class="hide-m">大小</th><th class="hide-m">音源</th><th></th></tr></thead>
+            <table class="search-table">
+              <thead><tr><th class="c-chk"></th><th class="c-q">音质</th><th>歌名</th><th class="c-art hide-s">歌手</th><th class="hide-m">专辑</th><th class="hide-m">时长</th><th class="hide-m">大小</th><th class="hide-m">音源</th><th class="c-act"></th></tr></thead>
               <tbody id="searchBody"><tr><td colspan="9" class="empty">输入关键词开始搜索</td></tr></tbody>
             </table>
           </div>
@@ -615,7 +645,7 @@ td.no-wrap{white-space:nowrap}
                   <select id="setOutdirSel" style="max-width:100%;min-width:240px"></select>
                 </div>
                 <div class="muted" style="margin-top:4px">保存位置：<span id="setOutdirCur" class="mono"></span></div>
-                <div class="muted" style="margin-top:2px">下载的文件保存在这里。可选「默认下载目录」或已添加的可写音乐库根目录；选成音乐库根目录后，下载完成即可在音乐库看到。未手动选择过时，默认跟随第一个可写的音乐库根目录。改完点「保存设置」即刻生效。</div>
+                <div class="muted" style="margin-top:2px">下载的文件保存在这里。可选「默认下载目录」「已添加的可写音乐库根目录」，或选「自定义目录…」浏览并指定任意已授权目录（保存后自动登记为音乐库根目录）。未手动选择过时，默认跟随第一个可写的音乐库根目录。改完点「保存设置」即刻生效。</div>
               </span>
               <span></span><span><button class="btn primary" id="btnSetSave">保存设置</button></span>
             </div>
@@ -732,6 +762,13 @@ td.no-wrap{white-space:nowrap}
               <span class="muted">功能</span><span>多音源搜索下载、导入歌单批量匹配、下载队列与历史、多音乐库根目录、音频体检（音质 / 歌词 / 封面 / 标签 / 重复）、歌词封面补全、目录与命名模板整理、回收站。</span>
               <span class="muted">开源仓库</span><span><a href="https://github.com/nodis/LenoMusic-Web" target="_blank" rel="noopener">github.com/nodis/LenoMusic-Web</a></span>
               <span class="muted">问题反馈</span><span><a id="aboutFeedback" href="https://f.wps.cn/g/XibGe01a/" target="_blank" rel="noopener">提交反馈</a>　·　<a href="https://github.com/nodis/LenoMusic-Web/issues" target="_blank" rel="noopener">GitHub Issues</a><br><span class="muted" style="font-size:12px">反馈内容提交至金山文档表单，仅在您主动提交时发送；请勿填写平台账号或口令。</span></span>
+              <span class="muted">端口检测</span><span>
+                <div class="row">
+                  <input type="number" id="portTestInput" min="1024" max="65535" style="width:120px" placeholder="如 18333">
+                  <button class="btn sm" id="btnPortCheck">测试端口</button>
+                  <span class="muted" id="portTestMsg">在应用中心修改服务端口前，可先测试候选端口是否被占用；安装/升级时也会自动检测。</span>
+                </div>
+              </span>
               <span class="muted">致谢</span><span>LenoMusic（cheng8214）、Deen 音乐下载器（chongya369）、LRCGET / LRCLIB、beets、Navidrome、Yubal、musicdl 等开源项目与作者。</span>
             </div>
           </div>
@@ -770,7 +807,7 @@ td.no-wrap{white-space:nowrap}
       </div>
     </div>
     <footer>
-      <label class="ck"><input type="checkbox" id="dirReadonly"> 只读（不允许写入/补全/整理）</label>
+      <label class="ck" id="dirReadonlyWrap"><input type="checkbox" id="dirReadonly"> 只读（不允许写入/补全/整理）</label>
       <div class="row">
         <button class="btn" id="dirPickCur">使用当前目录</button>
       </div>
@@ -921,6 +958,7 @@ async function boot(){
   $('verSide').textContent = c.version;
   $('aboutVer').textContent = c.version;
   if(c.feedbackUrl && $('aboutFeedback')) $('aboutFeedback').href = c.feedbackUrl;
+  if(c.port && $('portTestInput') && !$('portTestInput').value) $('portTestInput').value = c.port;
   S.sources = c.sources || []; S.settings = c.settings || {};
   const avail = S.sources.filter(s=>s.available);
   const chosen = new Set(S.settings.sources || avail.map(s=>s.id));
@@ -942,16 +980,50 @@ async function boot(){
 // ===== 通用：归一化 / 试听 =====
 function normText(x){ return String(x||'').toLowerCase().replace(/\s+/g,'').replace(/[（(\[【].*?[）)\]】]/g,''); }
 function songKey(title, artist){ return normText(title)+'|'+normText(artist); }
-function rowRank(r){
-  const e=(r.ext||'').toLowerCase();
-  if(e==='flac'||e==='ape'||e==='wav'||e==='alac') return 4;
-  if(e==='mp3'||e==='m4a'||e==='aac'||e==='ogg'||e==='opus'){
-    const b=Number(r.bytes)||0, d=Number(String(r.duration||'').split(':')[0])*60+Number(String(r.duration||'').split(':')[1]||0);
-    if(!b||!d) return 3;
-    const kbps=b*8/d/1000;
-    if(kbps>=256) return 3; if(kbps>=160) return 2; return 1;
+function parseDur(v){
+  if(v==null || v==='') return 0;
+  const s=String(v).trim();
+  if(s.includes(':')){
+    const p=s.split(':').map(x=>Number(x)||0);
+    return p.length>=3 ? p[0]*3600+p[1]*60+p[2] : p[0]*60+p[1];
   }
-  return 0;
+  const n=parseFloat(s);
+  return isFinite(n) && n>0 ? n : 0;
+}
+function fmtDur(v){
+  const t=Math.round(parseDur(v));
+  if(!t) return '—';
+  const h=Math.floor(t/3600), m=Math.floor((t%3600)/60), s=t%60;
+  return (h? h+':'+String(m).padStart(2,'0') : String(m))+':'+String(s).padStart(2,'0');
+}
+// 0.2.8：音质展示细化。无损显示格式（FLAC/APE/WAV/ALAC，码率明显高于 CD 时标 Hi-Res），
+//   有损按 文件大小/时长 算实际平均码率（如 MP3 320K、MP3 122K），不再只显示「低码率」。
+function rowQuality(r){
+  const e=String(r.ext||'').toLowerCase().replace(/^\./,'');
+  const b=Number(r.bytes)||0, d=parseDur(r.duration);
+  const kbps=(b>0 && d>0) ? Math.round(b*8/d/1000) : 0;
+  const lossless=['flac','ape','wav','alac','aiff','aif','dsf','dff'].includes(e);
+  if(lossless){
+    let rank=4;
+    if(['flac','wav','alac','ape'].includes(e) && kbps>=1500) rank=5;
+    const codec=e.toUpperCase();
+    return {rank, kbps, label: rank>=5 ? codec+' Hi-Res' : codec, cls: rank>=5 ? 'hires' : 'lossless',
+            tip: rank>=5 ? ('无损 · 按平均码率估算为 Hi-Res（约 '+kbps+' kbps）') : (kbps ? ('无损 · 平均约 '+kbps+' kbps') : '无损')};
+  }
+  if(['mp3','m4a','aac','ogg','opus','wma'].includes(e)){
+    let rank=0;
+    if(kbps>=256) rank=3; else if(kbps>=160) rank=2; else if(kbps>0) rank=1;
+    const codec=(e==='m4a' ? 'AAC' : e.toUpperCase());
+    const cls=kbps>=256 ? 'k320' : (kbps>=160 ? 'k160' : (kbps>0 ? 'low' : 'unknown'));
+    return {rank, kbps, label: kbps>0 ? codec+' '+kbps+'K' : codec, cls,
+            tip: kbps>0 ? ('有损 · 按文件大小与时长估算约 '+kbps+' kbps') : '有损格式，大小未知暂不能计算码率'};
+  }
+  return {rank:0, kbps, label: e?e.toUpperCase():'未知', cls:'unknown', tip:'未知音质'};
+}
+function rowRank(r){ return rowQuality(r).rank; }
+function qualityBadge(r){
+  const q=rowQuality(r);
+  return `<span class="badge ${q.cls}" title="${esc(q.tip||q.label)}">${esc(q.label)}</span>`;
 }
 function qualityName(rank){
   if(rank>=5) return 'Hi-Res';
@@ -965,7 +1037,7 @@ function qualityBadgeByRank(rank){
   if(rank>=5) return '<span class="badge hires">Hi-Res</span>';
   if(rank===4) return '<span class="badge lossless">无损</span>';
   if(rank===3) return '<span class="badge k320">320K</span>';
-  if(rank===2) return '<span class="badge low">160K</span>';
+  if(rank===2) return '<span class="badge k160">160K</span>';
   if(rank===1) return '<span class="badge low">低码率</span>';
   return '<span class="badge unknown">未知</span>';
 }
@@ -1000,39 +1072,49 @@ function histHitFor(title, artist){
 function pickedSrcs(){ return Array.from(document.querySelectorAll('#searchSrcs input:checked')).map(x=>x.dataset.src); }
 let SEARCH={running:false, jobId:''};
 async function doSearch(){
-  // 搜索中再点一次 = 取消（FB-007：搜索在后台线程跑，取消只影响未开始的音源）
+  // 搜索中再点一次 = 取消（搜索在后台线程并行请求各音源，取消只影响尚未返回的音源结果展示）
   if(SEARCH.running){ await post('/api/search/cancel',{}); $('searchInfo').textContent='正在取消搜索…'; return; }
   const q=$('q').value.trim(); if(!q){ toast('请输入关键词'); return; }
   const limit=$('sLimit').value||20;
+  const srcCount=pickedSrcs().length;
   const start=await api('/api/search/start?q='+encodeURIComponent(q)+'&limit='+encodeURIComponent(limit)+'&srcs='+encodeURIComponent(pickedSrcs().join(',')));
   if(!start.ok){ $('searchInfo').textContent=start.error||'搜索失败'; return; }
   SEARCH.running=true; SEARCH.jobId=start.id||'';
   $('btnSearch').textContent='取消搜索';
-  $('searchInfo').textContent='搜索中…（后台进行，不影响其它操作）';
-  let last=null, t0=Date.now();
+  $('searchInfo').textContent='搜索中…各音源并行请求，先返回的结果会先显示';
+  // 本地库 + 下载历史（用于命中提示），与搜索并行加载，不阻塞结果展示
+  const auxP=(async()=>{ try { const hd=await api('/api/history?filter=all'); if(hd.ok) S.histIndex=hd.records||[]; await loadLocalIndex(); } catch(e){} })();
+  let last=null, t0=Date.now(), shownCount=-1;
   while(true){
-    await new Promise(r=>setTimeout(r,400));
+    await new Promise(r=>setTimeout(r,350));
     last=await api('/api/search/status?id='+encodeURIComponent(SEARCH.jobId));
     if(!last||!last.ok) break;
-    if(!last.running||last.done) break;
-    const done=(last.stats||[]).length;
-    $('searchInfo').textContent='搜索中…已完成 '+done+' 个音源'+(last.cancelled?'（正在取消）':'');
-    if(Date.now()-t0>60000){ await post('/api/search/cancel',{}); }
+    const rows=last.rows||[];
+    // 边搜边展示：结果数变化就立即重绘
+    if(rows.length!==shownCount){
+      shownCount=rows.length; S.rows=rows; S.checked=new Set(); renderSearch();
+    }
+    const stats=last.stats||[]; const done=stats.length; const total=srcCount||done;
+    const secs=((Date.now()-t0)/1000).toFixed(1);
+    if(last.running && !last.done){
+      $('searchInfo').textContent='搜索中…已完成 '+done+'/'+total+' 个音源'+(rows.length?('，已有 '+rows.length+' 条结果'):'')+'（'+secs+' 秒'+((stats.length>=total && total>0)?'，正在补全大小/音质…':'')+'）'+(last.cancelled?' · 正在取消':'');
+      if(Date.now()-t0>60000){ await post('/api/search/cancel',{}); }
+    } else {
+      break;
+    }
   }
   SEARCH.running=false; $('btnSearch').textContent='搜索';
   if(!last||!last.ok){ $('searchInfo').textContent=(last&&last.error)||'搜索失败'; return; }
-  S.rows=last.rows||[]; S.checked=new Set();
-  // 本地库 + 下载历史（用于命中提示）
-  try {
-    const hd=await api('/api/history?filter=all'); if(hd.ok) S.histIndex=hd.records||[];
-    await loadLocalIndex();
-  } catch(e){}
+  try { await auxP; } catch(e){}
+  const finalRows=last.rows||[];
+  if(finalRows.length!==shownCount || !shownCount){
+    S.rows=finalRows; S.checked=new Set(); renderSearch();
+  }
   const errs=(last.stats||[]).filter(x=>x.err);
   let msg='共 '+S.rows.length+' 个平台版本（'+((last.took||0)/1000).toFixed(1)+' 秒）';
   if(last.cancelled) msg+=' · 已取消';
   if(errs.length) msg+=' · '+errs.length+' 个音源异常：'+errs.map(x=>srcName(x.src)+'（'+x.err+'）').join('、');
   $('searchInfo').textContent=msg;
-  renderSearch();
 }
 let searchGroups=[];
 function buildGroups(){
@@ -1066,13 +1148,19 @@ function renderSearch(){
     g.idxs.forEach(i=>{
       const r=S.rows[i];
       const up=(lh && rowRank(r)>Number(lh.rank||0))?'<span class="badge warn">比本地音质好</span>':'';
+      const meta=[];
+      if(r.sizetext) meta.push(esc(r.sizetext));
+      if(r.src) meta.push(esc(srcName(r.src)));
       html+=`<tr><td><input type="checkbox" data-i="${i}" ${S.checked.has(i)?'checked':''}></td>
+        <td class="no-wrap">${qualityBadge(r)}</td>
         <td class="title-cell" title="${esc(r.name)}">${esc(r.name)}${i===g.best?' <span class="badge ok">推荐</span>':''} ${up}
-          <div class="show-m muted" style="font-size:12px;margin-top:2px">${esc(qualityName(rowRank(r)))}${r.sizetext?(' · '+esc(r.sizetext)):''}${r.src?(' · '+esc(srcName(r.src))):''}</div></td>
-        <td class="title-cell">${esc(r.artist)}</td><td class="hide-m title-cell">${esc(r.album)}</td>
-        <td class="hide-m no-wrap">${esc(r.duration)}</td><td>${qualityBadgeByRank(rowRank(r))}</td>
-        <td class="hide-m no-wrap">${esc(r.sizetext)}</td><td class="hide-m">${esc(srcName(r.src))}</td>
-        <td class="no-wrap"><button class="btn sm" data-pv="${i}">试听</button> <button class="btn sm primary" data-dl="${i}">下载</button></td></tr>`;
+          <div class="show-m muted" style="font-size:12px;margin-top:2px"><span class="show-s">${esc(r.artist)} · </span>${meta.join(' · ')}</div></td>
+        <td class="title-cell hide-s" title="${esc(r.artist)}">${esc(r.artist)}</td>
+        <td class="hide-m title-cell" title="${esc(r.album)}">${esc(r.album)}</td>
+        <td class="hide-m no-wrap">${fmtDur(r.duration)}</td>
+        <td class="hide-m no-wrap">${esc(r.sizetext)}</td>
+        <td class="hide-m" title="${esc(srcName(r.src))}">${esc(srcName(r.src))}</td>
+        <td class="no-wrap act-cell"><button class="btn sm" data-pv="${i}">试听</button> <button class="btn sm primary" data-dl="${i}">下载</button></td></tr>`;
     });
   });
   tb.innerHTML=html;
@@ -1185,7 +1273,7 @@ function renderImp(){
     return `<tr><td><input type="checkbox" data-imp="${i}" ${it.checked?'checked':''}></td>
       <td class="title-cell">${esc(it.title)}${it.artist?' - '+esc(it.artist):''}${it.reused?' <span class="badge gray">历史复用</span>':''}</td>
       <td><span class="badge ${cls}">${pct}</span></td>
-      <td class="title-cell">${sel}</td><td class="hide-m">${c?esc(srcName(c.src)):'—'}</td><td class="hide-m">${c?qualityBadgeByRank(rowRank(c)):'—'}</td><td class="hide-m">${c?esc(c.sizetext):'—'}</td></tr>`;
+      <td class="title-cell">${sel}</td><td class="hide-m">${c?esc(srcName(c.src)):'—'}</td><td class="hide-m">${c?qualityBadge(c):'—'}</td><td class="hide-m">${c?esc(c.sizetext):'—'}</td></tr>`;
   }).join('');
   tb.querySelectorAll('input[data-imp]').forEach(cb=>cb.onchange=()=>{ S.imp[+cb.dataset.imp].checked=cb.checked; });
   tb.querySelectorAll('select[data-pick]').forEach(sel=>sel.onchange=()=>{ const it=S.imp[+sel.dataset.pick]; it.pick=+sel.value; const c=it.cands[it.pick]; it.top=c?c.pct:it.top; renderImp(); if(S.batchId) post('/api/imports/update',{id:S.batchId,index:+sel.dataset.pick,patch:{pick:it.pick,top:it.top}}); });
@@ -1344,7 +1432,11 @@ function renderRoots(){
 
 // ===== 目录选择器 =====
 let dirState={path:'',parent:'',dirs:[]};
-async function openDirPicker(){
+let dirPickMode='root';
+async function openDirPicker(mode){
+  dirPickMode=(mode==='outdir')?'outdir':'root';
+  $('dirReadonlyWrap').style.display=(dirPickMode==='outdir')?'none':'';
+  $('dirPickCur').textContent=(dirPickMode==='outdir')?'使用当前目录作为保存位置':'使用当前目录';
   $('dirModal').classList.remove('hidden');
   await dirBrowse('');
   const dg=S.rootDiag;
@@ -1374,6 +1466,22 @@ async function dirBrowse(path){
 }
 async function addRootFromPicker(){
   const p=dirState.path; if(!p){ toast('请先进入一个目录'); return; }
+  if(dirPickMode==='outdir'){
+    const sel=$('setOutdirSel');
+    if(sel){
+      const has=Array.from(sel.options).some(o=>o.value===p);
+      if(!has){
+        const o=document.createElement('option'); o.value=p; o.textContent='自定义目录（'+p+'）';
+        const custom=sel.querySelector('option[value="__custom"]');
+        if(custom) sel.insertBefore(o, custom); else sel.appendChild(o);
+      }
+      sel.value=p; sel.dataset.prev=p;
+      renderOutdirTip();
+    }
+    $('dirModal').classList.add('hidden');
+    toast('已选择保存位置，点「保存设置」后生效');
+    return;
+  }
   const ro=$('dirReadonly').checked;
   const d=await post('/api/roots/add',{path:p,name:'',readonly:ro});
   if(!d.ok){ toast(d.error||'添加失败'); return; }
@@ -1488,7 +1596,7 @@ function renderLib(){
     return `<tr><td><input type="checkbox" data-lib="${i}" ${S.libSel.has(r.path)?'checked':''}></td>
       <td class="title-cell"><span class="cover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></span> ${esc(r.title)} - ${esc(r.artist)}</td>
       <td class="title-cell hide-m" title="${esc(r.name)}">${esc(r.name)}</td><td><span class="badge ${libQualityClass(r.rank)}">${esc(r.quality)}</span></td>
-      <td class="hide-m">${esc(r.sizetext)}</td><td class="hide-m">${r.duration||'—'}</td><td>${st}</td>
+      <td class="hide-m">${esc(r.sizetext)}</td><td class="hide-m">${fmtDur(r.duration)}</td><td>${st}</td>
       <td class="no-wrap"><button class="btn sm" data-play="${i}">播放</button> <button class="btn sm" data-meta1="${i}">补信息</button> <button class="btn sm danger" data-fdel="${i}">移至回收站</button></td></tr>`;
   }).join('') + (more>0 ? `<tr><td colspan="8" class="empty"><button class="btn sm" id="btnLibMore">显示更多（还有 ${more} 首，当前显示 ${shown.length} / ${rows.length}）</button></td></tr>` : '');
   if(more>0){ const mb=$('btnLibMore'); mb.onclick=()=>{ S.libShow += 200; renderLib(); }; }
@@ -2304,6 +2412,17 @@ function syncPresetFromInput(selId, inputId){
   const opts=Array.from(sel.options).map(o=>o.value).filter(x=>x&&x!=='__custom');
   if(opts.includes(v)) sel.value=v; else if(opts.includes('__custom')) sel.value='__custom';
 }
+function renderOutdirTip(){
+  const sel=$('setOutdirSel'); const s=S.settings||{};
+  const cur=(sel && sel.value && sel.value!=='__custom') ? sel.value : (s.outdir||s.outdirDefault||'');
+  const def=s.outdirDefault||'';
+  const r=(S.roots||[]).find(x=>cur && (cur===x.path || cur.indexOf(x.path+'/')===0));
+  let txt='';
+  if(r) txt='属于音乐库根目录「'+r.name+'」：'+cur;
+  else if(def && cur===def) txt='默认下载目录：'+cur;
+  else txt='自定义目录：'+(cur||'—');
+  const tip=$('setOutdirCur'); if(tip) tip.textContent=txt;
+}
 function renderOutdirOptions(){
   const sel=$('setOutdirSel'); if(!sel) return;
   const s=S.settings||{};
@@ -2313,10 +2432,11 @@ function renderOutdirOptions(){
   if(def) opts.push({v:def, label:'默认下载目录（'+def+'）'});
   (S.roots||[]).forEach(r=>{ if(!r.readonly && r.path!==def) opts.push({v:r.path, label:r.name+' · '+r.path}); });
   if(cur && !opts.some(o=>o.v===cur)) opts.push({v:cur, label:'当前保存位置（'+cur+'）'});
+  opts.push({v:'__custom', label:'自定义目录…（选择其他目录）'});
   sel.innerHTML=opts.map(o=>`<option value="${esc(o.v)}">${esc(o.label)}</option>`).join('');
   if(cur) sel.value=cur;
-  const r=(S.roots||[]).find(x=>cur && (cur===x.path || cur.indexOf(x.path+'/')===0));
-  const tip=$('setOutdirCur'); if(tip) tip.textContent=(r?('属于音乐库根目录「'+r.name+'」'):'默认下载目录')+'：'+(cur||'—');
+  sel.dataset.prev=sel.value;
+  renderOutdirTip();
 }
 async function loadSettings(applyForm){
   const d=await api('/api/settings');
@@ -2349,7 +2469,9 @@ async function saveSettings(){
   const body={sources:srcs, limit:+$('setLimit').value||20, nameorder:$('setNameOrder').value, conflict:$('setConflict').value,
     lyric:$('setLyric').checked, cover:$('setCover').checked, embed:$('setEmbed').checked,
     pathTpl:$('setPathTpl').value, nameTpl:$('setNameTpl').value, importLimit:+$('setImpLimit').value||10};
-  const selOut=$('setOutdirSel'); if(selOut && selOut.value) body.outdir=selOut.value;
+  const selOut=$('setOutdirSel');
+  if(selOut && selOut.value==='__custom'){ toast('请先选择自定义目录，再点保存设置'); return; }
+  if(selOut && selOut.value) body.outdir=selOut.value;
   const d=await post('/api/settings',body);
   if(d.ok){ S.settings=d.settings||S.settings; await ensureRoots(); renderOutdirOptions(); }
   toast(d.ok?'设置已保存':'保存失败'+(d.error?('：'+d.error):''));
@@ -2489,11 +2611,21 @@ $('setNameTpl').oninput=updateTplPreview;
 $('orgPreset').onchange=()=>{ if($('orgPreset').value!=='__custom') $('orgPathTpl').value=$('orgPreset').value; refreshTplPreview(); };
 $('orgPathTpl').oninput=()=>{ syncPresetFromInput('orgPreset','orgPathTpl'); refreshTplPreview(); };
 $('orgNameTpl').oninput=refreshTplPreview;
-$('btnAddRoot').onclick=openDirPicker;
+$('btnAddRoot').onclick=()=>openDirPicker('root');
 $('dirClose').onclick=()=>$('dirModal').classList.add('hidden');
 $('dirUp').onclick=()=>{ if(dirState.parent) dirBrowse(dirState.parent); };
 $('dirPickCur').onclick=addRootFromPicker;
 $('dirManualGo').onclick=()=>dirBrowse($('dirManual').value.trim());
+$('setOutdirSel').onchange=()=>{ const sel=$('setOutdirSel'); if(sel.value==='__custom'){ const prev=sel.dataset.prev||''; openDirPicker('outdir'); if(prev) sel.value=prev; } else { sel.dataset.prev=sel.value; renderOutdirTip(); } };
+$('btnPortCheck').onclick=async()=>{
+  const p=parseInt($('portTestInput').value,10);
+  if(!p){ toast('请输入要测试的端口'); return; }
+  const msg=$('portTestMsg'); msg.className='muted'; msg.textContent='检测中…';
+  const d=await api('/api/port/check?port='+encodeURIComponent(p));
+  if(!d.ok){ msg.textContent=d.error||'检测失败'; return; }
+  msg.className=d.available?'badge ok':'badge warn';
+  msg.textContent=d.message||(d.available?'可用':'已被占用');
+};
 $('btnAudioClose').onclick=closeAudio;
 $('dlPill').onclick=()=>document.querySelector('#nav button[data-tab="download"]').click();
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ $('dirModal').classList.add('hidden'); } });

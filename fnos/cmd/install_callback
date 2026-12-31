@@ -20,6 +20,23 @@ if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
   [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口 ${port} 超出范围（1024–65535），请重新安装并填写该范围内的端口。" > "$TRIM_TEMP_LOGFILE"
   exit 1
 fi
+if port_in_use "$port"; then
+  [ -n "$TRIM_TEMP_LOGFILE" ] && echo "服务端口 ${port} 已被其他服务占用，请重新安装并换一个 1024–65535 之间的空闲端口（可先在已安装的 LenoMusic「设置 → 关于 → 端口检测」测试候选端口）。" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+port_in_use() {
+  _p="$1"
+  _hex=$(printf '%04X' "$_p" 2>/dev/null) || return 1
+  [ -n "$_hex" ] || return 1
+  for _f in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$_f" ] || continue
+    while read -r _sl _local _rem _st _rest; do
+      [ "$_st" = "0A" ] || continue
+      case "$_local" in *:"$_hex") return 0;; esac
+    done < "$_f"
+  done
+  return 1
+}
 CONF_FILE="${TRIM_PKGETC}/lenomusic-web.conf"
 mkdir -p "$TRIM_PKGETC" 2>/dev/null || true
 if printf 'PORT=%s\n' "$port" > "${CONF_FILE}.tmp" 2>/dev/null && mv "${CONF_FILE}.tmp" "$CONF_FILE" 2>/dev/null; then

@@ -500,6 +500,14 @@ export func probe_rows_budget(Array[Array[string]] rows, int budget): Array[Arra
     int i = 0
     while i < rows.len() {
         if budget > 0 and _int(times.ms()) - t0 > budget { break }     // 预算用完 ⇒ 剩下的不探了
+        // ★ 0.2.8：把整次预算摊到每一次探测上（单次超时不超过剩余预算），避免一个慢音源把收尾拖长
+        int remainMs = 6000
+        if budget > 0 {
+            remainMs = budget - (_int(times.ms()) - t0)
+            if remainMs < 300 { break }
+            if remainMs > 6000 { remainMs = 6000 }
+        }
+        client.setTimeout(remainMs)
         Array[string] row = rows[i]
         string src = srcid(row)
         // ★ 2026-10-20：**已经有格式+体积**的行不必再探 —— 搜索接口常已给全（酷我尤其如此），
@@ -528,7 +536,9 @@ export func probe_rows_budget(Array[Array[string]] rows, int budget): Array[Arra
             //   curl 分段计时：DNS 0.02s、建连 1.1s、等首字节 ~14.7s）。
             //   原来统一 6s 超时 ⇒ getdirecturl 必超时 ⇒ 每行都补不到体积/直链 ⇒ 被 keep_downloadable
             //   整批滤掉、看起来"音乐库没有直链" ✗✗ ⇒ 按来源给超时：音乐库 25s（取链 + HEAD），其余仍 6s
-            client.setTimeout(25000)
+            int yto = 25000
+            if budget > 0 and remainMs < yto { yto = remainMs }
+            client.setTimeout(yto)
             yyk.proberow(client, row)
             client.setTimeout(6000)
         }

@@ -354,7 +354,8 @@ export func list_dict(): Array[Dict] {
 export func add(string path, string name, bool readonly): Dict {
     ensure()
     string c = clean_path(path)
-    if c == "" or not c.starts_with("/") { return {ok: false, error: "请输入绝对路径（以 / 开头）"} }
+    bool absOk = c.starts_with("/") or (c.len() >= 3 and c.slice(1, 1) == ":" and c.slice(2, 2) == "/")
+    if c == "" or not absOk { return {ok: false, error: "请输入绝对路径（如 /vol1/1000/Music）"} }
     if c == "/" { return {ok: false, error: "不允许添加根目录"} }
     string real = real_path(c)
     if real == "" or real == "/" { return {ok: false, error: "路径无效"} }

@@ -462,7 +462,7 @@ func health_probe(string p): Dict {
     Array[string] vtags = ms.version_tags(title)
     string vk = strings.join(vtags, "+")
     string key = ms.norm(title) + "|" + ms.norm(artist) + "|" + vk
-    Array[string] row = [p, title, artist, album, ext, _str(sz), _str(dur), _str(sr), _str(rank), lib.qname_of(rank), key, "0"]
+    Array[string] row = [p, title, artist, album, ext, _str(sz), _str(dur), _str(sr), _str(rank), lib.qname_ex(ext, sz, dur, sr, rank), key, "0"]
     return {row: row, lrc: side_lrc(p), cov: side_cover(p),
             embLrc: (tg.ok and tg.lyric.trim() != ""), embCov: (tg.ok and tg.picBytes > 0)}
 }

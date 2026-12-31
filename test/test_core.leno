@@ -100,6 +100,13 @@ main() {
     chk(lib.rank_of(".flac", 30000000, 240, 96000) == 5, "Hi-Res")
     chk(lib.rank_of(".mp3", 9000000, 240, 44100) == 3, "mp3 320K")
     chk(lib.rank_of(".mp3", 3000000, 240, 44100) == 1, "mp3 低码率")
+    // ---- 0.2.8 音质名称细化 ----
+    chk(lib.qname_ex(".flac", 26000000, 250, 44100, 4) == "FLAC", "无损显示 FLAC 格式")
+    chk(lib.qname_ex(".flac", 45000000, 250, 96000, 5) == "FLAC Hi-Res", "高采样率 FLAC 标 Hi-Res")
+    chk(lib.qname_ex(".ape", 30000000, 250, 44100, 4) == "APE", "无损显示 APE 格式")
+    chk(lib.qname_ex(".mp3", 9600000, 240, 44100, 3) == "MP3 320K", "有损显示实际码率 320K")
+    chk(lib.qname_ex(".mp3", 3600000, 240, 44100, 1) == "MP3 120K", "低码率显示实际 120K")
+    chk(lib.qname_ex(".m4a", 7200000, 240, 44100, 2) == "AAC 240K", "m4a 显示 AAC 码率")
 
     // ---- 模板生成（导入窗口「下载模板…」）----
     chk(il.parse_csv(il.template_csv()).len() == 3, "CSV 模板 3 行")
@@ -160,7 +167,7 @@ main() {
                                              osz, "netease", "1", "叶惠美", "320K", "我的歌单", "晴天", "周杰伦", 0)]
     Array[Array[string]] opl = historg.plan_paths([oldp], orecs, orgdir + "/out", "{artist}/{album}", "{title} - {artist}")
     chk(opl.len() == 1 and opl[0][0] == "ok", "历史匹配可整理")
-    chk(opl[0][3].ends_with("周杰伦/叶惠美/晴天 - 周杰伦.mp3"), "目录+文件名模板生效")
+    chk(opl[0][3].replace("\\", "/").ends_with("周杰伦/叶惠美/晴天 - 周杰伦.mp3"), "目录+文件名模板生效")
     Array[Array[string]] opl2 = historg.plan_paths([oldp], [], orgdir, "", "{title}")
     chk(opl2.len() == 1 and opl2[0][0] == "skip", "不在历史中不动")
     // 同一批两首映射到同一目标 ⇒ 第二首跳过

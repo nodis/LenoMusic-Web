@@ -7,6 +7,19 @@ MAIN="${SELF_DIR}/main"
 TRIM_PKGETC="${TRIM_PKGETC:-}"
 TRIM_TEMP_LOGFILE="${TRIM_TEMP_LOGFILE:-}"
 if [ -z "$TRIM_PKGETC" ]; then exit 0; fi
+port_in_use() {
+  _p="$1"
+  _hex=$(printf '%04X' "$_p" 2>/dev/null) || return 1
+  [ -n "$_hex" ] || return 1
+  for _f in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$_f" ] || continue
+    while read -r _sl _local _rem _st _rest; do
+      [ "$_st" = "0A" ] || continue
+      case "$_local" in *:"$_hex") return 0;; esac
+    done < "$_f"
+  done
+  return 1
+}
 CONF_FILE="${TRIM_PKGETC}/lenomusic-web.conf"
 
 old_port=""
@@ -36,20 +49,8 @@ if [ "$port" = "$old_port" ]; then
   exit 0
 fi
 
-# 新端口占用检查（写入前先查，避免改坏配置）
-hex=$(printf '%04X' "$port" 2>/dev/null)
-command -v awk >/dev/null 2>&1 || hex=""
-in_use=0
-if [ -n "$hex" ]; then
-  for f in /proc/net/tcp /proc/net/tcp6; do
-    [ -r "$f" ] || continue
-    if awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { found = 1 } END { exit (found ? 0 : 1) }' "$f" 2>/dev/null; then
-      in_use=1
-      break
-    fi
-  done
-fi
-if [ "$in_use" -eq 1 ]; then
+# 新端口占用检查（写入前先查，避免改坏配置；不依赖 awk，纯 sh 读取 /proc/net/tcp）
+if port_in_use "$port"; then
   echo "端口 ${port} 已被其他服务占用，未修改（保持原端口 ${old_port}）" > "$TRIM_TEMP_LOGFILE"
   exit 1
 fi
