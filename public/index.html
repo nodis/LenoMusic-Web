@@ -731,6 +731,7 @@ td.no-wrap{white-space:nowrap}
               <span class="muted">说明</span><span>社区非官方飞牛 NAS 版，基于 <a href="https://github.com/cheng8214/LenoMusic" target="_blank" rel="noopener">cheng8214/LenoMusic</a>（Apache-2.0）修改与二次分发。</span>
               <span class="muted">功能</span><span>多音源搜索下载、导入歌单批量匹配、下载队列与历史、多音乐库根目录、音频体检（音质 / 歌词 / 封面 / 标签 / 重复）、歌词封面补全、目录与命名模板整理、回收站。</span>
               <span class="muted">开源仓库</span><span><a href="https://github.com/nodis/LenoMusic-Web" target="_blank" rel="noopener">github.com/nodis/LenoMusic-Web</a></span>
+              <span class="muted">问题反馈</span><span><a id="aboutFeedback" href="https://github.com/nodis/LenoMusic-Web/issues" target="_blank" rel="noopener">提交反馈</a>　·　<a href="https://github.com/nodis/LenoMusic-Web/issues" target="_blank" rel="noopener">GitHub Issues</a><br><span class="muted" style="font-size:12px">反馈内容提交至金山文档表单，仅在您主动提交时发送；请勿填写平台账号或口令。</span></span>
               <span class="muted">致谢</span><span>LenoMusic（cheng8214）、Deen 音乐下载器（chongya369）、LRCGET / LRCLIB、beets、Navidrome、Yubal、musicdl 等开源项目与作者。</span>
             </div>
           </div>
@@ -740,6 +741,7 @@ td.no-wrap{white-space:nowrap}
               <button class="btn sm" id="btnLogLoad">查看最近 200 行</button>
               <button class="btn sm" id="btnLogDl">下载日志</button>
               <button class="btn sm" id="btnLogDiag">导出诊断包</button>
+              <button class="btn sm" id="btnDiagCopy">复制诊断信息</button>
               <span class="muted" id="logInfo">用于排查启动失败 / 闪退 / 慢接口；诊断包含运行环境、资源占用与最近日志（已脱敏，不含歌名/关键词/口令）</span>
             </div>
             <pre id="logBox" class="mono" style="display:none;max-height:320px;overflow:auto;background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:10px;font-size:12px;white-space:pre-wrap;margin-top:8px"></pre>
@@ -918,6 +920,7 @@ async function boot(){
   if (!c.ok) { toast('读取配置失败'); return; }
   $('verSide').textContent = c.version;
   $('aboutVer').textContent = c.version;
+  if(c.feedbackUrl && $('aboutFeedback')) $('aboutFeedback').href = c.feedbackUrl;
   S.sources = c.sources || []; S.settings = c.settings || {};
   const avail = S.sources.filter(s=>s.available);
   const chosen = new Set(S.settings.sources || avail.map(s=>s.id));
@@ -2460,6 +2463,15 @@ $('btnIgnClear').onclick=ignClear;
 $('btnLogLoad').onclick=loadLog;
 $('btnLogDl').onclick=()=>{ location.href=U('/api/log/download'); };
 $('btnLogDiag').onclick=()=>{ location.href=U('/api/log/download?diag=1'); };
+$('btnDiagCopy').onclick=async()=>{
+  try{
+    const r=await fetch(U('/api/log/download?diag=1'),{credentials:'same-origin'});
+    const t=await r.text();
+    if(navigator.clipboard && window.isSecureContext){ await navigator.clipboard.writeText(t); }
+    else { const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+    toast('诊断信息已复制，可粘贴到反馈表单的「诊断信息」栏');
+  }catch(e){ toast('复制失败，可点「导出诊断包」下载后上传'); }
+};
 $('btnOrgApply').onclick=orgApply;
 $('btnOrgUndo').onclick=orgUndo;
 $('btnRecRefresh').onclick=loadRecycle;

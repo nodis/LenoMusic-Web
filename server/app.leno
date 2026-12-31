@@ -118,7 +118,7 @@ func h_config(Dict req): Dict {
     for eng.sources() to s {
         srcs.add({id: s[0], name: s[1], available: s[2] == "1", desc: s[3]})
     }
-    return http.json({ok: true, version: st.APP_VERSION, sources: srcs, settings: st.settings_dict()})
+    return http.json({ok: true, version: st.APP_VERSION, feedbackUrl: st.FEEDBACK_URL, sources: srcs, settings: st.settings_dict()})
 }
 
 func h_search(Dict req): Dict {

@@ -137,3 +137,9 @@ fnos/
 - 搜索无结果：部分平台接口可能临时限流，稍后重试或减少音源。
 - 权限问题：确保挂载目录对运行用户可写（Docker 默认 root；fpk 为应用用户）。
 - 日志：Docker `docker logs -f lenomusic-web`；fpk `${TRIM_PKGVAR}/lenomusic-web.log`；应用内「设置 → 关于 → 导出诊断包」可导出含诊断日志（`${TRIM_PKGVAR}/data/logs/app.log`）与资源摘要的排障包。
+
+## 问题反馈
+
+- 应用内：**设置 → 关于 → 问题反馈**（新窗口打开金山文档表单，匿名免登录）；旁边的 **复制诊断信息** 可把版本、运行环境与最近日志复制到剪贴板，粘贴进表单「诊断信息」栏。
+- 也可用 GitHub Issues：<https://github.com/nodis/LenoMusic-Web/issues>。
+- 反馈内容仅在您主动提交时发送到金山文档表单，应用不自动上报任何数据；请勿填写音乐平台账号或口令。

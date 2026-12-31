@@ -133,6 +133,13 @@ LenoMusic-Web/
 - 设置：`GET /api/settings`、`POST /api/settings`、`GET /api/template/preview`
 - 诊断：`GET /api/log/tail`、`GET /api/log/download`（`?diag=1` 返回诊断包）
 
+## 问题反馈
+
+- **反馈表单（推荐，匿名免登录，金山文档智能表单）**：<https://github.com/nodis/LenoMusic-Web/issues>
+- **GitHub Issues**：<https://github.com/nodis/LenoMusic-Web/issues>
+
+应用内入口：**设置 → 关于 → 问题反馈**（新窗口打开表单）与 **复制诊断信息**（复制版本、运行环境与最近日志，已脱敏，不含歌名/关键词/口令）。反馈内容提交至金山文档表单，仅在您主动提交时发送，应用不会自动上报任何数据；请勿在反馈中填写音乐平台账号或口令。
+
 ## 许可与合规
 
 Apache-2.0（见 `LICENSE` 与 `NOTICE`）。本项目仅供个人学习与测试使用。
