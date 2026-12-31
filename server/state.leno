@@ -20,8 +20,9 @@ import "../core/import_row.leno" as ir
 import "../core/import_list.leno" as il
 import "../core/match_score.leno" as ms
 import "../core/name_template.leno" as ntpl
+import "./diag_log.leno" as lg
 
-export const string APP_VERSION = "0.2.6"
+export const string APP_VERSION = "0.2.7"
 
 // 任务行下标
 export const int T_ID = 0
@@ -54,6 +55,14 @@ export func out_dir(): string {
     return dirs.join(data_dir(), "downloads")
 }
 
+// 当前生效的下载保存位置：设置里的 outdir 优先，空串回退默认下载目录
+export func effective_outdir(): string {
+    dlset.DlSettings s = dlset.load()
+    string out = s.outdir.trim()
+    if out == "" { out = out_dir() }
+    return out
+}
+
 export func ensure_dirs() {
     try {
         if not dirs.exists(out_dir()) { dirs.mkdir_p(out_dir()) }
@@ -81,6 +90,7 @@ export func settings_dict(): Dict {
     if out == "" { out = out_dir() }
     return {
         outdir: out,
+        outdirDefault: out_dir(),
         sources: srcs,
         limit: s.limit,
         workers: s.workers,
@@ -267,6 +277,236 @@ export func search_rows(string kw, Array[string] srcs, int limit): Array[Array[s
     return out
 }
 
+// ==================== 搜索（0.2.7 FB-007：异步化，不阻塞其它接口） ====================
+// HTTP 仍是单线程；搜索放进后台线程（每个音源串行、带单源超时与总预算），
+// 主线程在 http.before 里 poll_search() 排空消息，状态与结果留在主线程。
+export struct SearchJob {
+    bool running = false
+    bool done = false
+    bool cancelled = false
+    string id = ""
+    string error = ""
+    int seq = 0
+    int t0 = 0
+    int took = 0
+    int limit = 20
+    Array[Dict] stats = []
+    Array[Array[string]] rows = []
+    Channel? ch = null
+    Channel? cmd = null
+    Thread? worker = null
+}
+
+export var gSearch = new SearchJob()
+
+// 阶段 B（补体积/直链）：与同步搜索同一口径，只是把预算做成参数
+func probe_rows_phase_b(Array[Array[string]] out, int budgetMs): Array[Array[string]] {
+    if out.len() == 0 { return out }
+    Dict[string, Array[Array[string]]] bySrc = {}
+    for out to r {
+        if srow.rowbytes(r) > 0 { continue }
+        string sr = srow.rowsrc(r)
+        Array[Array[string]] arr = []
+        if bySrc.has(sr) { arr = bySrc[sr] }
+        int lim = 2
+        if sr == "netease" { lim = 0 }
+        if arr.len() < lim { arr.add(r) }
+        bySrc[sr] = arr
+    }
+    Array[Array[string]] need = []
+    Array[string] srcKeys = []
+    for out to r {
+        string sr = srow.rowsrc(r)
+        bool has = false
+        for srcKeys to k0 { if k0 == sr { has = true } }
+        if not has { srcKeys.add(sr) }
+    }
+    int round = 0
+    while round < 3 {
+        for srcKeys to sk {
+            string sr = _str(sk)
+            if bySrc.has(sr) {
+                Array[Array[string]] arr = bySrc[sr]
+                if round < arr.len() { need.add(arr[round]) }
+            }
+        }
+        round = round + 1
+    }
+    if need.len() > 0 and budgetMs > 200 {
+        try { need = eng.probe_rows_budget(need, budgetMs) } catch e { lg.warn("search", "阶段B失败：" + eng.errmsg(e)) }
+    }
+    return out
+}
+
+func search_worker(string kw, Array[string] srcs, int limit, int budgetMs, Channel ch, Channel cmd): int {
+    int t0 = _int(times.ms())
+    int deadline = t0 + budgetMs
+    Array[Array[string]] all = []
+    bool cancelled = false
+    for srcs to s0 {
+        string src = _str(s0)
+        var cm = cmd.try_receive()
+        if cm != null and _str(cm) == "cancel" { cancelled = true; break }
+        int remain = deadline - _int(times.ms())
+        if remain < 500 {
+            try { ch.try_send(["serror", src, "0", "0", "搜索总超时（已跳过该音源）"]) } catch e0 { lg.warn("search", "send: " + _str(e0)) }
+            continue
+        }
+        // 单源超时：一般 8 秒；音乐库源接口本身就慢（实测 12–16 秒），单独放宽到 16 秒
+        int cap = 8000
+        if src == "yinyueku" { cap = 16000 }
+        int capTo = remain
+        if capTo > cap { capTo = cap }
+        int st0 = _int(times.ms())
+        Array[Array[string]] rows = []
+        try {
+            rows = eng.search_source_t(src, kw, limit, ch, capTo)
+        } catch e {
+            try { ch.try_send(["serror", src, "0", "0", eng.errmsg(e)]) } catch e1 { lg.warn("search", "send: " + _str(e1)) }
+        }
+        for rows to r { all.add(r) }
+        try { ch.try_send(["src", src, _str(_int(times.ms()) - st0), _str(rows.len()), ""]) } catch e2 { lg.warn("search", "send: " + _str(e2)) }
+    }
+    if not cancelled and all.len() > 0 {
+        try { ch.try_send(["stage", "B", "0", "0", ""]) } catch e3 { lg.warn("search", "send: " + _str(e3)) }
+        try { all = probe_rows_phase_b(all, 4000) } catch e4 { lg.warn("search", "阶段B异常：" + eng.errmsg(e4)) }
+    }
+    if cancelled {
+        try { ch.try_send(["cancelled", "", "0", "0", ""]) } catch e5 { lg.warn("search", "send: " + _str(e5)) }
+    }
+    try { ch.try_send(["rows", jsons.encode(all), "0", "0", ""]) } catch e6 { lg.warn("search", "send: " + _str(e6)) }
+    return 0
+}
+
+func decode_rows(string js): Array[Array[string]] {
+    Array[Array[string]] out = []
+    try {
+        var v = jsons.decode(js)
+        if v is Array => a0 {
+            for a0 to x {
+                if x is Array => xa {
+                    Array[string] row = []
+                    for xa to y { row.add(_str(y)) }
+                    out.add(row)
+                }
+            }
+        }
+    } catch e {
+        out = []
+    }
+    return out
+}
+
+func stat_upsert(string src, int ms, int rows, string err) {
+    int found = -1
+    int i = 0
+    while i < gSearch.stats.len() {
+        Dict od = gSearch.stats[i]
+        if _str(od.get("src", "")) == src { found = i; break }
+        i = i + 1
+    }
+    int oldMs = 0
+    int oldRows = 0
+    string oldErr = ""
+    if found >= 0 {
+        Dict od2 = gSearch.stats[found]
+        oldMs = _int(od2.get("ms", 0))
+        oldRows = _int(od2.get("rows", 0))
+        oldErr = _str(od2.get("err", ""))
+    }
+    if ms > 0 { oldMs = ms }
+    if rows > 0 { oldRows = rows }
+    if err != "" { oldErr = err }
+    Dict fresh = {src: src, ms: oldMs, rows: oldRows, err: oldErr}
+    if found >= 0 { gSearch.stats[found] = fresh } else { gSearch.stats.add(fresh) }
+}
+
+func drain_search(any chv) {
+    if chv is Channel => ch {
+        var m = ch.try_receive()
+        int n = 0
+        while m != null and n < 500 {
+            if m is Array => mv {
+                string kind = _str(mv[0])
+                if kind == "src" {
+                    stat_upsert(_str(mv[1]), _int(mv[2]), _int(mv[3]), "")
+                } eif kind == "search" {
+                    stat_upsert(_str(mv[1]), 0, _int(mv[2]), "")
+                } eif kind == "serror" {
+                    string e5 = _str(mv[4])
+                    stat_upsert(_str(mv[1]), 0, 0, e5)
+                    lg.warn("search", "src=" + _str(mv[1]) + " err=" + e5)
+                } eif kind == "rows" {
+                    gSearch.rows = decode_rows(_str(mv[1]))
+                } eif kind == "cancelled" {
+                    gSearch.cancelled = true
+                }
+            }
+            m = ch.try_receive()
+            n = n + 1
+        }
+    }
+}
+
+export func poll_search() {
+    drain_search(gSearch.ch)
+    if gSearch.running and gSearch.worker is Thread => t {
+        if t.state() != "running" {
+            try { t.join() } catch e { lg.warn("search", "join: " + _str(e)) }
+            drain_search(gSearch.ch)
+            gSearch.running = false
+            gSearch.done = true
+            gSearch.took = _int(times.ms()) - gSearch.t0
+            gSearch.worker = null
+            gSearch.ch = null
+            gSearch.cmd = null
+            string statText = ""
+            for gSearch.stats to sd0 {
+                statText = statText + _str(sd0.get("src", "")) + ":" + _str(sd0.get("ms", 0)) + "ms/" + _str(sd0.get("rows", 0)) + " "
+            }
+            lg.info("search", "done id=" + gSearch.id + " took=" + _str(gSearch.took) + "ms rows=" + _str(gSearch.rows.len())
+                    + " cancelled=" + _str(gSearch.cancelled) + " " + statText)
+        }
+    }
+}
+
+export func search_start(string kw, Array[string] srcs, int limit): Dict {
+    if gSearch.running { return {ok: false, error: "上一次搜索仍在进行，请稍候"} }
+    if kw.trim() == "" { return {ok: false, error: "缺少关键词"} }
+    if srcs.len() == 0 { srcs = default_sources() }
+    if limit <= 0 { limit = 20 }
+    if limit > 50 { limit = 50 }
+    gSearch.seq = gSearch.seq + 1
+    gSearch.id = "s" + _str(gSearch.seq)
+    gSearch.running = true
+    gSearch.done = false
+    gSearch.cancelled = false
+    gSearch.error = ""
+    gSearch.stats = []
+    gSearch.rows = []
+    gSearch.t0 = _int(times.ms())
+    gSearch.took = 0
+    gSearch.limit = limit
+    gSearch.ch = threads.channel(64)
+    gSearch.cmd = threads.channel(8)
+    gSearch.worker = threads.start(search_worker, kw, srcs, limit, 30000, gSearch.ch, gSearch.cmd)
+    lg.info("search", "start id=" + gSearch.id + " srcs=" + _str(srcs.len()) + " limit=" + _str(limit))
+    return {ok: true, id: gSearch.id, running: true}
+}
+
+export func search_cancel(): Dict {
+    if not gSearch.running { return {ok: true, running: false} }
+    if gSearch.cmd is Channel => c { c.try_send("cancel") }
+    return {ok: true, running: true}
+}
+
+export func search_state(): Dict {
+    poll_search()
+    return {ok: true, id: gSearch.id, running: gSearch.running, done: gSearch.done,
+            cancelled: gSearch.cancelled, took: gSearch.took, stats: gSearch.stats,
+            error: gSearch.error, rows: gSearch.rows}
+}
+
 export func row_dict(Array[string] r): Dict {
     return {
         id: srow.rowid(r),
@@ -445,6 +685,14 @@ func apply_msg(Array mv) {
             gState.tasks[ti][T_STATUS] = "失败：" + reason
             gState.tasks[ti][T_ERR] = reason
             record_history(idx, ti, "失败：" + reason, gState.tasks[ti][T_PATH], -1)
+        }
+    } eif kind == "skip" {
+        // ★ 0.2.7（FB-009/FIX-06）：同名冲突选「跳过」时不再报失败，状态写「已存在（跳过）」并带上已有文件路径
+        if ti >= 0 {
+            string skipPath = _str(mv[4])
+            gState.tasks[ti][T_STATUS] = "已存在（跳过）"
+            gState.tasks[ti][T_PATH] = skipPath
+            record_history(idx, ti, "已存在（跳过）", skipPath, -1)
         }
     } eif kind == "cancelled" {
         if ti >= 0 {

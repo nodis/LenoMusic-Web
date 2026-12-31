@@ -220,5 +220,18 @@ main() {
     }
     chk(gotSmall and gotDur and gotAlbum and gotDup and gotNoHist, "体检项：过小/时长/专辑/重复/不在记录")
 
+    // ---- 曲目名去序号（v0.2.7：避免同名歌曲被误判重复）----
+    chk(lib.strip_track_no("03 - 情人") == "情人", "去序号 03 - ")
+    chk(lib.strip_track_no("3.故乡") == "故乡", "去序号 3.")
+    chk(lib.strip_track_no("04_落叶归根") == "落叶归根", "去序号 04_")
+    chk(lib.strip_track_no("3、情人") == "情人", "去序号 3、")
+    chk(lib.strip_track_no("track 03 - 情人") == "情人", "去序号 track 03 - ")
+    chk(lib.strip_track_no("Track07_情人") == "情人", "去序号 Track07_")
+    chk(lib.strip_track_no("2002年的第一场雪") == "2002年的第一场雪", "年份不作序号")
+    chk(lib.strip_track_no("7 Years") == "7 Years", "歌名自带数字不动")
+    chk(lib.strip_track_no("24K Magic") == "24K Magic", "24K Magic 不动")
+    Array[string] sp03 = lib.split_name("03 - 情人 - 刀郎")
+    chk(sp03[0] == "情人" and sp03[1] == "刀郎", "去序号后仍能拆分歌名与歌手")
+
     print("test_import passed")
 }

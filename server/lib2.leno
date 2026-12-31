@@ -152,6 +152,8 @@ func scan_cache_load(): Dict[string, any] {
     try {
         var v = jsons.read_file(f)
         if v is Dict => d {
+            // ★ FB-001：解析规则收紧（剥前导序号）后，旧版缓存里的歌名/歌手不可再复用
+            if _int(d.get("version", 0)) < 2 { return gScanCache }
             var items = d.get("items", null)
             if items is Dict => im {
                 for im to k0 {
@@ -183,7 +185,7 @@ func scan_cache_save() {
     gScanCacheDirty = false
     try {
         dirs.mkdir_p(st.data_dir())
-        jsons.write_file(scan_cache_file(), {version: 1, items: gScanCache})
+        jsons.write_file(scan_cache_file(), {version: 2, items: gScanCache})
     } catch e {
         print("[warn] 写入扫描缓存失败\n")
     }
@@ -422,9 +424,7 @@ func ignore_key_of(Array[Dict] items): Dict[string, bool] {
 
 // ==================== 体检（按歌曲聚合，分片执行） ====================
 func h_split_name(string stem): Array[string] {
-    int k = stem.find(" - ")
-    if k < 0 { return [stem, ""] }
-    return [stem.slice(0, k - 1).trim(), stem.slice(k + 3, stem.len() - 1).trim()]
+    return lib.split_name(stem)
 }
 
 // 读一个文件的扫描行 + 歌词/封面信息（只读一次标签）
@@ -2312,6 +2312,7 @@ export struct PreviewJob {
     int total = 0
     int done = 0
     string current = ""
+    int targetRank = 4
     Array[Dict] rows = []
     Channel? ch = null
     Thread? worker = null
@@ -2319,7 +2320,7 @@ export struct PreviewJob {
 
 export var gPrev = new PreviewJob()
 
-func upg_preview_worker(Array[string] paths, Array[string] srcs, int limit, Channel ch): int {
+func upg_preview_worker(Array[string] paths, Array[string] srcs, int limit, int targetRank, Channel ch): int {
     int i = 0
     while i < paths.len() {
         string p = paths[i]
@@ -2331,9 +2332,9 @@ func upg_preview_worker(Array[string] paths, Array[string] srcs, int limit, Chan
         if row.len() > 0 {
             int curRank = lib.lib_rank(row)
             Array[Dict] cands = []
-            if curRank < 4 {
+            if curRank < targetRank {
                 Array[Array[string]] raw = []
-                try { raw = find_upgrade_cands(row, srcs, limit) } catch e2 { raw = [] }
+                try { raw = find_upgrade_cands(row, srcs, limit, targetRank) } catch e2 { raw = [] }
                 for raw to c {
                     int cr = lib.rank_of(im.mr_ext(c), im.mr_bytes(c), _int_or(im.mr_duration(c), 0), 0)
                     Dict[string, any] cd = {}
@@ -2360,6 +2361,7 @@ func upg_preview_worker(Array[string] paths, Array[string] srcs, int limit, Chan
             out["album"] = lib.lib_album(row)
             out["quality"] = lib.lib_qname(row)
             out["rank"] = curRank
+            out["meetsTarget"] = curRank >= targetRank
             out["hasUpgrade"] = cands.len() > 0
             out["cands"] = cands
         }
@@ -2370,7 +2372,7 @@ func upg_preview_worker(Array[string] paths, Array[string] srcs, int limit, Chan
     return 0
 }
 
-export func start_upgrade_preview(string rootPath, Array[string] paths, Array[string] srcs, int limit): Dict {
+export func start_upgrade_preview(string rootPath, Array[string] paths, Array[string] srcs, int limit, int targetRank): Dict {
     if gPrev.running { return {ok: false, error: "已有升级检查任务在进行中，请稍候"} }
     if paths.len() == 0 { return {ok: false, error: "没有选择曲目"} }
     if paths.len() > 20 { return {ok: false, error: "一次最多检查 20 首，请分批"} }
@@ -2379,6 +2381,7 @@ export func start_upgrade_preview(string rootPath, Array[string] paths, Array[st
     if roots.readonly_at(ri) { return {ok: false, error: "该根目录为只读，不能升级"} }
     if srcs.len() == 0 { srcs = ["netease", "qq", "kuwo", "kugou"] }
     if limit <= 0 { limit = 5 }
+    if targetRank < 2 or targetRank > 5 { targetRank = 4 }
     Array[string] clean = []
     for paths to p0 {
         string p = roots.clean_path(p0)
@@ -2393,10 +2396,11 @@ export func start_upgrade_preview(string rootPath, Array[string] paths, Array[st
     gPrev.total = clean.len()
     gPrev.done = 0
     gPrev.current = ""
+    gPrev.targetRank = targetRank
     gPrev.rows = []
     gPrev.ch = threads.channel(256)
-    gPrev.worker = threads.start(upg_preview_worker, clean, srcs, limit, gPrev.ch)
-    return {ok: true, started: true, total: clean.len()}
+    gPrev.worker = threads.start(upg_preview_worker, clean, srcs, limit, targetRank, gPrev.ch)
+    return {ok: true, started: true, total: clean.len(), targetRank: targetRank}
 }
 
 export func poll_upgrade_preview() {
@@ -2438,7 +2442,7 @@ export func upgrade_preview_state(): Dict {
     int up = 0
     for gPrev.rows to r { if _is_true(r.get("hasUpgrade", false)) { up = up + 1 } }
     return {ok: true, running: gPrev.running, total: gPrev.total, done: gPrev.done,
-            current: gPrev.current, rows: gPrev.rows, upgradable: up}
+            current: gPrev.current, rows: gPrev.rows, upgradable: up, targetRank: gPrev.targetRank}
 }
 
 export struct UpgradeJob {
@@ -2636,13 +2640,16 @@ func _cand_better(Array[string] a, Array[string] b): bool {
 }
 
 // 找所有可升级候选（每平台最多 2 个；按音质降序、匹配度降序）
-export func find_upgrade_cands(Array[string] row, Array[string] srcs, int limit): Array[Array[string]] {
+// targetRank：目标音质档位（0.2.7 FB-002）。4=无损及以上（默认）/ 3=320K 及以上 / 2=160K 及以上
+//   当前曲目已达目标（curRank >= targetRank）⇒ 不再找候选（前端显示「已达目标音质」）
+export func find_upgrade_cands(Array[string] row, Array[string] srcs, int limit, int targetRank): Array[Array[string]] {
     string title = lib.lib_title(row)
     string artist = lib.lib_artist(row)
     if title == "" { return [] }
+    if targetRank < 1 or targetRank > 5 { targetRank = 4 }
     int curRank = lib.lib_rank(row)
     int curDur = lib.lib_dur(row)
-    if curRank >= 4 { return [] }
+    if curRank >= targetRank { return [] }
     string kw = title
     if artist != "" { kw = title + " " + artist }
     Array[string] v1 = ms.version_tags(title)
@@ -2673,6 +2680,7 @@ export func find_upgrade_cands(Array[string] row, Array[string] srcs, int limit)
         for srt to c {
             int cr = lib.rank_of(im.mr_ext(c), im.mr_bytes(c), _int_or(im.mr_duration(c), 0), 0)
             if cr <= curRank { continue }
+            if cr < targetRank { continue }
             if ms.core_title(im.mr_name(c)) != ms.core_title(title) { continue }
             if not _same_tags(v1, ms.version_tags(im.mr_name(c))) { continue }
             if im.mr_pct(c) < 65 { continue }
@@ -3282,10 +3290,9 @@ func dup_build_groups() {
                 int hit = -1
                 int ci = 0
                 while ci < clusters.len() {
-                    string cti = _str(clusters[ci].get("title", ""))
                     string cai = _str(clusters[ci].get("artist", ""))
                     int cdi = _int(clusters[ci].get("dur", 0))
-                    bool am = ms.artist_match(ai, cai) or ms.artist_match(cti, ti)
+                    bool am = ms.artist_match(ai, cai)
                     bool dm = true
                     if di > 0 and cdi > 0 {
                         int diff = di - cdi

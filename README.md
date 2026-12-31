@@ -1,6 +1,6 @@
 # LenoMusic-Web
 
-> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.6**。
+> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.7**。
 
 LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的**社区非官方飞牛 NAS 版**，复用其 Leno 原生下载与整理核心，并参考 [Deen 音乐下载器](https://github.com/chongya369/music-downloader) 的 Web / Docker / fnOS 工程思路，做一个适合放在 NAS 上长期运行的 Web 版。本仓库保留原 LICENSE 与版权声明，不代表上游官方发布。
 
@@ -14,16 +14,17 @@ LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoM
 
 - **免平台账号**：不需要 QQ 音乐 / 网易云 / 酷狗 / 酷我账号，不保存 Cookie / Token；不破解 VIP 与 DRM。
 - **访问口令**：默认 `admin / 123admin456`（首次登录后可在「设置 → 安全与访问」修改）；HttpOnly Cookie 会话 30 天；连续 5 次失败锁定 5 分钟。
-- **发现**：多音源搜索（酷我 / 网易云 / 酷狗 / QQ 音乐 / 音乐库），按歌曲分组展示各平台版本（音质 / 大小 / 时长），标注「本地已有 / 历史下载 / 比本地音质好」，可试听（最多 30 秒）后下载；导入公开歌单链接或 CSV / M3U / M3U8 / TXT 清单，自动保存为历史批次并后台低速匹配（可暂停 / 继续 / 停止，默认优先复用历史匹配结果，可强制重新匹配，匹配间隔可设）。
-- **下载**：下载队列与下载历史（完成 / 失败 / 已取消筛选，失败一键重下，自动去重）。
+- **发现**：多音源搜索（酷我 / 网易云 / 酷狗 / QQ 音乐 / 音乐库），搜索在后台执行不阻塞界面、可随时取消；按歌曲分组展示各平台版本（音质 / 大小 / 时长），标注「本地已有 / 历史下载 / 比本地音质好」，可试听（最多 30 秒）后下载；导入公开歌单链接或 CSV / M3U / M3U8 / TXT 清单，自动保存为历史批次并后台低速匹配（可暂停 / 继续 / 停止，默认优先复用历史匹配结果，可强制重新匹配，匹配间隔可设）。
+- **下载**：下载队列与下载历史（完成 / 失败 / 已取消筛选，失败一键重下，自动去重）；**保存位置可选**（设置 → 下载与音源，须为可写的音乐库根目录或默认下载目录），任务页与历史记录显示实际保存路径，完成后自动刷新音乐库；同名文件记为「已存在（跳过）」不报失败。
 - **音乐库**：支持多个根目录（每个目录可单独设置可写 / 只读、是否含子目录）；目录选择器只列出应用可见 / 已授权目录；扫描与体检在后台分片执行并显示进度（带扫描缓存，再次扫描秒开），曲目页支持关键词 / 音质 / 状态筛选、全选与分页，批量补全、升级、补信息、移至回收站；问题徽标悬停或点击可看具体问题。
 - **体检与补全**：按歌曲聚合体检结果（音频质量 / 歌词 / 封面 / 标签 / 重复），支持按类型 / 关键词筛选与全选，可忽略某首歌某类问题不再提示；缺失歌词查询 LRCLIB、缺失封面匹配 iTunes；补全为后台分批队列（可暂停 / 继续 / 取消，重启可续），默认只写 `.lrc` + `.jpg` 旁车，可选内嵌（MP3 / FLAC，修改前备份）。
-- **音质升级**：单一入口「检查音质升级」，后台多平台检索更高音质候选并按歌曲列出（可改选、试听后再升级），原文件自动备份到 `.recycle/upgrade-backup` 后替换。
+- **音质升级**：单一入口「检查音质升级」，后台多平台检索更高音质候选并按歌曲列出（可改选、试听后再升级），可设**目标音质**（默认无损及以上，可选 320K / 160K），已达目标的歌曲不再列出候选；原文件自动备份到 `.recycle/upgrade-backup` 后替换。
 - **歌曲信息补全**：多平台对比歌名 / 歌手 / 专辑，由你选择采用哪个平台的信息，默认只记录到本地库（`data/musicmeta.json`，不改音频文件），整理命名模板会优先使用。
 - **整理与迁移**：可保存 / 切换「整理标准」（目录模板 + 文件名模板 + 范围），目录模板（平铺 / 按歌手 / 按歌手+专辑 / 按平台 / 按歌单 / 按年 / 按年月）与文件名模板，空值自动省略；预览与执行都在后台分片运行并显示进度，**默认只列待整理项**（已整理不重复列出，同曲副本提示去「重复歌曲」，模板冲突只提示不改动、不再自动加序号），可勾选 / 全选 / 忽略后仅执行勾选，逐条显示成功/失败原因，执行中实时保存撤销记录，可一键撤销。
 - **重复歌曲**：独立「重复歌曲」子页，纯本地检测——**完全重复**（文件大小一致 + 头尾 512KB 指纹一致）、**疑似重复**（歌名核心词 / 版本标签一致、歌手匹配、时长差 ≤ 5 秒；排除已归入完全重复的文件）；每组给出建议保留项（音质 → 大小 → 时长 → 目录层级 → 下载历史 → 文件名规范，可改选），标明各文件音质 / 大小 / 时长 / 路径差异，可勾选回收、先合并缺失的歌词 / 封面到保留项再回收其余、忽略本组，操作进入回收站可还原。
 - **回收站**：删除 / 清理统一进入 `.recycle/日期/`，写入 `.nomedia` 与 `.plexignore`；按来源分组（手动回收 / 重复歌曲清理 / 音质升级备份 / 内嵌备份），可单文件还原 / 永久删除、清空本组；曲目页「移至回收站」提供 5 秒撤销提示。
 - **界面**：黑白极简风格，桌面 / 飞牛子窗口 / 手机 App 响应式适配，无外部 CDN 依赖。
+- **排障**：诊断日志按 5MB 自动轮转（`<数据目录>/logs/app.log`），记录启动环境、资源占用、慢请求、搜索与下载统计；「设置 → 关于」可导出诊断包（已脱敏，不含口令与 Cookie）。
 - **部署**：Docker Compose（ghcr.io 镜像）、docker run、飞牛 fpk（x86，统一网关接入，手机 App / 远程可访问，见 `docs/DEPLOY-fnOS.md`）。
 
 ## 快速开始
@@ -34,7 +35,8 @@ LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoM
 git clone https://github.com/nodis/LenoMusic-Web.git
 cd LenoMusic-Web
 docker compose up -d
-# 浏览器打开 http://<NAS-IP>:8080 ，默认账号 admin / 123admin456
+# 浏览器打开 http://<NAS-IP>:18333 ，默认账号 admin / 123admin456
+# 想改用其他宿主机端口：LENOMUSIC_PORT=8080 docker compose up -d
 ```
 
 默认挂载：`./data`（配置、历史、口令）与 `./downloads`（音乐文件）。需要音乐库扫描其他目录时，把目录加到 `docker-compose.yml` 的 `volumes` 里（例如 `./music:/music:ro`），再在应用「设置 → 音乐库与补全 → 添加目录」里选择。
@@ -43,7 +45,7 @@ docker compose up -d
 
 ```bash
 docker run -d --name lenomusic-web \
-  -p 8080:8080 \
+  -p 18333:8080 \
   -v /path/to/data:/data \
   -v /path/to/downloads:/downloads \
   -v /path/to/music:/music:ro \
@@ -59,7 +61,7 @@ docker run -d --name lenomusic-web \
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `PORT` | `8080` | 监听端口 |
+| `PORT` | `8080` | 服务监听端口（容器内默认 8080，宿主机映射端口由 compose 的 `LENOMUSIC_PORT` 决定） |
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `LENOMUSIC_DATA` | `$XDG_CONFIG_HOME/LenoMusicWeb` | 服务数据目录（口令、设置、历史、根目录配置） |
 | `LENOMUSIC_DOWNLOAD` | `$LENOMUSIC_DATA/downloads` | 音乐下载目录（默认根目录） |
@@ -75,6 +77,7 @@ LenoMusic-Web/
 │   ├── state.leno      # 配置 / 搜索 / 下载队列 / 历史
 │   ├── auth.leno       # 访问口令 / 会话 / 登录锁定
 │   ├── roots.leno      # 音乐库多根目录 / 目录选择器
+│   ├── diag_log.leno   # 诊断日志（轮转 / 环境与资源摘要 / 诊断包）
 │   └── lib2.leno       # 体检 / 补全 / 回收站 / 整理 / 模板预览
 ├── public/index.html   # 单页前端（无构建、无外部 CDN）
 ├── core/               # 复用 LenoMusic 的纯逻辑模块（Apache-2.0，保留原版权头）
@@ -89,12 +92,13 @@ LenoMusic-Web/
 ## 接口一览（v0.2）
 
 - 鉴权：`GET /api/auth/status`、`POST /api/login`、`POST /api/auth/logout|password|logout-all`
-- 发现：`GET /api/search`、`POST /api/download`、`POST /api/import/parse|link|match`、`GET /api/template`
+- 发现：`GET /api/search`、`POST /api/search/start`、`GET /api/search/status`、`POST /api/search/cancel`、`POST /api/download`、`POST /api/import/parse|link|match`、`GET /api/template`
 - 下载：`GET /api/tasks`、`POST /api/tasks/cancel|clear`、`GET /api/history`、`POST /api/history/retry|delete|clear`
 - 音乐库：`GET /api/library`、`POST /api/library/health|complete|dedupe`、`GET /api/library/complete/status`、`GET /api/roots`、`POST /api/roots/add|update|remove`、`GET /api/dirs`
 - 整理 / 回收：`POST /api/organize/preview|apply|undo`、`GET /api/recycle`、`POST /api/recycle/restore|empty`
 - 文件：`GET /api/files`、`POST /api/files/delete`、`GET /api/file`
 - 设置：`GET /api/settings`、`POST /api/settings`、`GET /api/template/preview`
+- 诊断：`GET /api/log/tail`、`GET /api/log/download`（`?diag=1` 返回诊断包）
 
 ## 许可与合规
 

@@ -96,11 +96,61 @@ func collect(string dir, int depth, Array[string] out) {
     }
 }
 
+func digit_at(string s, int i): bool {
+    if i < 0 or i >= s.byte_len() { return false }
+    var b = s.byte(i)
+    if b is int {
+        int v = b as int
+        return v >= 48 and v <= 57
+    }
+    return false
+}
+
+// 去掉文件名前导的序号："03 - 情人" / "3.情人" / "04_情人" / "track 03 - 情人"
+//   （FB-001：数字序号被当成歌名/歌手，导致不同歌曲被判成同一首的重复）
+//   只剥"1~3 位数字 + 分隔符(- . _ 、)"与"track+数字"两种前缀；
+//   "2002年的第一场雪""7 Years"这类数字后没有分隔符的标题不动。
+export func strip_track_no(string s): string {
+    string t = s.trim()
+    if t == "" { return t }
+    string low = t.to_lower()
+    if low.starts_with("track") {
+        int i = 5
+        while i < t.len() and t.slice(i, i) == " " { i = i + 1 }
+        int d0 = i
+        while digit_at(t, i) { i = i + 1 }
+        if i > d0 {
+            while i < t.len() {
+                string c = t.slice(i, i)
+                if c == " " or c == "-" or c == "." or c == "_" or c == "、" { i = i + 1 } else { break }
+            }
+            if i < t.len() { return t.slice(i, t.len() - 1).trim() }
+        }
+        return t
+    }
+    int j = 0
+    while j < 3 and digit_at(t, j) { j = j + 1 }
+    if j > 0 {
+        int k2 = j
+        while k2 < t.len() and t.slice(k2, k2) == " " { k2 = k2 + 1 }
+        if k2 < t.len() {
+            string sep = t.slice(k2, k2)
+            if sep == "-" or sep == "." or sep == "_" or sep == "、" {
+                k2 = k2 + 1
+                while k2 < t.len() and t.slice(k2, k2) == " " { k2 = k2 + 1 }
+                if k2 < t.len() { return t.slice(k2, t.len() - 1).trim() }
+            }
+        }
+    }
+    return t
+}
+
 // 从文件名猜 歌名 / 歌手（"歌名 - 歌手"）
-func split_name(string stem): Array[string] {
-    int k = stem.find(" - ")
-    if k < 0 { return [stem, ""] }
-    return [stem.slice(0, k - 1).trim(), stem.slice(k + 3, stem.len() - 1).trim()]
+export func split_name(string stem): Array[string] {
+    string clean = strip_track_no(stem)
+    int k = clean.find(" - ")
+    if k < 0 { return [clean, ""] }
+    return [clean.slice(0, k - 1).trim(), clean.slice(k + 3, clean.len() - 1).trim()]
 }
 
 func read_one(string p): Array[string] {

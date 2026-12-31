@@ -1,3 +1,68 @@
 #!/bin/sh
-# LenoMusic-Web 生命周期钩子：无需额外处理
+# LenoMusic-Web 应用设置钩子：修改端口后写入 etc/lenomusic-web.conf 并重启服务生效。
+# 留空表示不修改；端口被占用或非法时保持原端口，并把原因写入 TRIM_TEMP_LOGFILE。
+set -u
+SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+MAIN="${SELF_DIR}/main"
+TRIM_PKGETC="${TRIM_PKGETC:-}"
+TRIM_TEMP_LOGFILE="${TRIM_TEMP_LOGFILE:-}"
+if [ -z "$TRIM_PKGETC" ]; then exit 0; fi
+CONF_FILE="${TRIM_PKGETC}/lenomusic-web.conf"
+
+old_port=""
+if [ -r "$CONF_FILE" ]; then
+  while IFS='=' read -r _k _v; do
+    if [ "$_k" = "PORT" ]; then old_port="$_v"; fi
+  done < "$CONF_FILE"
+fi
+[ -n "$old_port" ] || old_port="18333"
+
+port="${wizard_port:-}"
+port=$(printf '%s' "$port" | tr -d '[:space:]')
+if [ -z "$port" ]; then
+  exit 0
+fi
+case "$port" in
+  *[!0-9]*)
+    echo "端口只能填写数字，已保持原端口 ${old_port}" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+    ;;
+esac
+if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+  echo "端口 ${port} 超出范围（1024–65535），已保持原端口 ${old_port}" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+if [ "$port" = "$old_port" ]; then
+  exit 0
+fi
+
+# 新端口占用检查（写入前先查，避免改坏配置）
+hex=$(printf '%04X' "$port" 2>/dev/null)
+in_use=0
+if [ -n "$hex" ]; then
+  for f in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$f" ] || continue
+    if awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { found = 1 } END { exit (found ? 0 : 1) }' "$f" 2>/dev/null; then
+      in_use=1
+      break
+    fi
+  done
+fi
+if [ "$in_use" -eq 1 ]; then
+  echo "端口 ${port} 已被其他服务占用，未修改（保持原端口 ${old_port}）" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+
+mkdir -p "$TRIM_PKGETC" 2>/dev/null || true
+if printf 'PORT=%s\n' "$port" > "${CONF_FILE}.tmp" 2>/dev/null && mv "${CONF_FILE}.tmp" "$CONF_FILE" 2>/dev/null; then
+  echo "LenoMusic-Web: 服务端口 ${old_port} → ${port}，重启生效"
+else
+  echo "写入端口配置失败，已保持原端口 ${old_port}" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+
+if [ -x "$MAIN" ]; then
+  "$MAIN" stop >/dev/null 2>&1
+  "$MAIN" start >/dev/null 2>&1 || true
+fi
 exit 0

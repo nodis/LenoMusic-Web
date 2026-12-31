@@ -12,6 +12,7 @@ import "./state.leno" as st
 import "./auth.leno" as auth
 import "./roots.leno" as roots
 import "./lib2.leno" as lib2
+import "./diag_log.leno" as lg
 import "./imports.leno" as imps
 import "../core/dl_history.leno" as hist
 import "../core/import_list.leno" as il
@@ -144,6 +145,59 @@ func h_search(Dict req): Dict {
     return http.json({ok: true, rows: out, took: _int(times.ms()) - t0})
 }
 
+// ==================== 搜索（0.2.7 FB-007：异步 start/status/cancel） ====================
+func h_search_start(Dict req): Dict {
+    string q = http.query(req, "q", "").trim()
+    if q == "" { return bad("缺少关键词 q") }
+    int limit = http.queryInt(req, "limit", 0)
+    Dict s = st.settings_dict()
+    Array[string] srcs = []
+    string srcParam = http.query(req, "srcs", "")
+    if srcParam != "" {
+        for srcParam.split(",") to x {
+            string one = _str(x).trim()
+            if one != "" { srcs.add(one) }
+        }
+    } else {
+        srcs = str_list(s.get("sources", []))
+    }
+    if srcs.len() == 0 { srcs = st.default_sources() }
+    if limit <= 0 { limit = _int(s.get("limit", 20)) }
+    Dict r = st.search_start(q, srcs, limit)
+    if not bool_of(r.get("ok", false), false) { return http.jsonStatus(409, r) }
+    return http.json(r)
+}
+
+func h_search_status(Dict req): Dict {
+    Dict r = st.search_state()
+    Array[Dict] out = []
+    var rows = r.get("rows", [])
+    if rows is Array => ra0 {
+        for ra0 to rv {
+            if rv is Array => rarr {
+                Array[string] one = []
+                for rarr to x { one.add(_str(x)) }
+                if one.len() > 0 { out.add(st.row_dict(one)) }
+            }
+        }
+    }
+    return http.json({
+        ok: true,
+        id: _str(r.get("id", "")),
+        running: bool_of(r.get("running", false), false),
+        done: bool_of(r.get("done", false), false),
+        cancelled: bool_of(r.get("cancelled", false), false),
+        took: _int(r.get("took", 0)),
+        stats: r.get("stats", []),
+        error: _str(r.get("error", "")),
+        rows: out
+    })
+}
+
+func h_search_cancel(Dict req): Dict {
+    return http.json(st.search_cancel())
+}
+
 func h_download(Dict req): Dict {
     if lib2.upgrade_running() { return bad("音质升级任务进行中，请稍候再下载") }
     Dict body = req_json(req)
@@ -151,6 +205,7 @@ func h_download(Dict req): Dict {
     if items.len() == 0 { return bad("没有要下载的歌曲") }
     bool force = bool_of(body.get("force", false), false)
     Array[int] r = st.enqueue(items, force)
+    lg.info("dl", "enqueue added=" + _str(r[0]) + " skipped=" + _str(r[1]) + " force=" + _str(force))
     return http.json({ok: true, added: r[0], skipped: r[1]})
 }
 
@@ -210,7 +265,34 @@ func h_settings_get(Dict req): Dict {
 
 func h_settings_save(Dict req): Dict {
     Dict body = req_json(req)
+    // ★ 0.2.7（FB-009/FIX-01）：保存位置只接受「默认下载目录」或「已添加的可写音乐库根目录（含其子目录）」
+    string wantDir = ""
+    if body.has("outdir") {
+        wantDir = roots.clean_path(_str(body.get("outdir", "")))
+        string defDir = roots.clean_path(st.out_dir())
+        if wantDir == "" or wantDir == defDir { wantDir = defDir }
+        if wantDir != defDir {
+            int ri = roots.owner_of(wantDir)
+            if ri < 0 { return bad("保存位置只能是默认下载目录或已添加的音乐库根目录（请先在「音乐库根目录」里添加该目录）") }
+            if roots.readonly_at(ri) { return bad("该目录是只读根目录，不能作为保存位置") }
+            bool ex = false
+            try { var so = dirs.stat(wantDir); ex = so.exists and so.is_dir } catch e { ex = false }
+            if not ex {
+                try { dirs.mkdir_p(wantDir); ex = true } catch e2 { ex = false }
+            }
+            if not ex { return bad("保存位置目录不存在且无法创建：" + wantDir) }
+        }
+        body["outdir"] = wantDir
+    }
     bool ok = st.save_settings(body)
+    if ok and wantDir != "" {
+        // ★ FIX-02：保存位置不在任何根目录里时，自动登记为音乐库根目录（名「下载目录」），下完就有根可看
+        if roots.owner_of(wantDir) < 0 {
+            Dict ar = roots.add(wantDir, "下载目录", false)
+            if not bool_of(ar.get("ok", false), false) { lg.warn("settings", "自动登记保存位置为根目录失败：" + _str(ar.get("error", ""))) }
+        }
+        lg.info("settings", "save location rootIndex=" + _str(roots.owner_of(wantDir)))
+    }
     return http.json({ok: ok, settings: st.settings_dict()})
 }
 
@@ -300,6 +382,11 @@ func h_roots_update(Dict req): Dict {
 
 func h_roots_remove(Dict req): Dict {
     Dict body = req_json(req)
+    string wantPath = roots.clean_path(_str(body.get("path", "")))
+    int ri = roots.owner_of(wantPath)
+    if ri >= 0 and roots.is_within(st.effective_outdir(), roots.path_at(ri)) {
+        return bad("该根目录是当前下载保存位置，请先在「设置 → 下载与音源」更改保存位置后再移除")
+    }
     Dict r = roots.remove(_str(body.get("path", "")))
     return http.json(r)
 }
@@ -633,6 +720,8 @@ func h_dup_merge(Dict req): Dict {
 
 // ==================== 日志 ====================
 func log_file_path(): string {
+    string lp = lg.log_file()
+    if files.exists(lp) { return lp }
     string pv = _env_or("TRIM_PKGVAR", "")
     if pv != "" {
         string p0 = dirs.join(pv, "lenomusic-web.log")
@@ -647,6 +736,13 @@ func log_file_path(): string {
 
 func h_log_tail(Dict req): Dict {
     string p = log_file_path()
+    if p == lg.log_file() {
+        int n0 = _int(http.query(req, "lines", "200"))
+        if n0 <= 0 { n0 = 200 }
+        if n0 > 2000 { n0 = 2000 }
+        Array[string] lines0 = lg.tail_lines(n0)
+        return http.json({ok: true, path: p, total: lines0.len(), lines: lines0})
+    }
     if p == "" { return http.json({ok: false, error: "未找到日志文件（飞牛版日志在应用数据目录 lenomusic-web.log）"}) }
     int n = _int(http.query(req, "lines", "200"))
     if n <= 0 { n = 200 }
@@ -664,6 +760,11 @@ func h_log_tail(Dict req): Dict {
 }
 
 func h_log_download(Dict req): Dict {
+    // ?diag=1 → 诊断包（环境 + 资源 + 最近日志，已脱敏）；否则导出当前日志文件
+    if http.query(req, "diag", "") == "1" {
+        string bundle = lg.diag_bundle(st.APP_VERSION, gPort)
+        return http.bytes(bundle, "text/plain; charset=utf-8")
+    }
     string p = log_file_path()
     if p == "" { return http.jsonStatus(404, {ok: false, error: "未找到日志文件"}) }
     string txt = ""
@@ -839,7 +940,9 @@ func h_library_upgrade_preview(Dict req): Dict {
     Array[string] srcs = str_list(body.get("srcs", []))
     int limit = _int(body.get("limit", 5))
     if limit <= 0 or limit > 10 { limit = 5 }
-    return http.json(lib2.start_upgrade_preview(root, paths, srcs, limit))
+    int targetRank = _int(body.get("targetRank", 4))
+    if targetRank < 2 or targetRank > 5 { targetRank = 4 }
+    return http.json(lib2.start_upgrade_preview(root, paths, srcs, limit, targetRank))
 }
 
 func h_library_upgrade_preview_status(Dict req): Dict {
@@ -896,6 +999,7 @@ func rpost(Dict app, string path, any fn) {
 
 var gLastReqPath = ""
 var gLastReqAt = 0
+var gPort = 8080
 
 func build_app(): Dict {
     auth.ensure()
@@ -905,6 +1009,7 @@ func build_app(): Dict {
     var app = http.newApp()
     http.before(app, func(Dict req): any {
         st.poll()
+        st.poll_search()
         lib2.poll_complete()
         lib2.poll_upgrade()
         lib2.poll_upgrade_preview()
@@ -918,8 +1023,8 @@ func build_app(): Dict {
         string path = strip_prefix(_str(req["path"]))
         // 记录耗时较长的接口（写进应用日志，便于排查"卡住/闪退"）
         int nowMs = _int(times.ms())
-        if gLastReqPath != "" and nowMs - gLastReqAt > 4000 {
-            print("[slow] " + gLastReqPath + " " + _str(nowMs - gLastReqAt) + "ms\n")
+        if gLastReqPath != "" and nowMs - gLastReqAt > 1500 {
+            lg.warn("http", "slow " + gLastReqPath + " took=" + _str(nowMs - gLastReqAt) + "ms")
         }
         gLastReqPath = path
         gLastReqAt = nowMs
@@ -949,6 +1054,11 @@ func build_app(): Dict {
     rpost(app, "/api/auth/logout-all", h_logout_all)
     rget(app, "/api/config", h_config)
     rget(app, "/api/search", h_search)
+    rget(app, "/api/search/start", h_search_start)
+    rpost(app, "/api/search/start", h_search_start)
+    rget(app, "/api/search/status", h_search_status)
+    rget(app, "/api/search/cancel", h_search_cancel)
+    rpost(app, "/api/search/cancel", h_search_cancel)
     rpost(app, "/api/download", h_download)
     rget(app, "/api/tasks", h_tasks)
     rpost(app, "/api/tasks/cancel", h_tasks_cancel)
@@ -1033,6 +1143,8 @@ main() {
     int port = 8080
     string pv = _env_or("PORT", "")
     if pv != "" { port = _int(pv) }
+    string wpv = _env_or("wizard_port", "")
+    if pv == "" and wpv != "" { port = _int(wpv) }
     if args.len() >= 1 { port = _int(args[0]) }
     string host = _env_or("HOST", "0.0.0.0")
     string pub = _env_or("LENOMUSIC_PUBLIC", "public")
@@ -1045,7 +1157,11 @@ main() {
     if not files.exists(gIndexPath) {
         print("[warn] 未找到前端文件：" + gIndexPath + "\n")
     }
+    gPort = port
     print("[LenoMusic-Web] v" + st.APP_VERSION + " listening on http://" + host + ":" + _str(port)
           + "  data=" + st.data_dir() + "  downloads=" + st.out_dir() + "\n")
+    lg.info("boot", lg.env_summary(st.APP_VERSION, port))
+    lg.info("boot", "resources " + lg.resource_text())
+    lg.info("boot", "outdir effective=" + st.effective_outdir())
     http.serve(app, host, port)
 }

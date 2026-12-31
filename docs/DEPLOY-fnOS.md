@@ -1,4 +1,4 @@
-# 飞牛 fnOS 部署说明（v0.2.6）
+# 飞牛 fnOS 部署说明（v0.2.7）
 
 ## 方式一：Docker Compose（当前推荐）
 
@@ -18,7 +18,7 @@
        container_name: lenomusic-web
        restart: unless-stopped
        ports:
-         - "8080:8080"
+         - "${LENOMUSIC_PORT:-18333}:8080"   # 宿主机端口默认 18333；想用 8080 就设 LENOMUSIC_PORT=8080
        volumes:
          - ./data:/data
          - ./downloads:/downloads
@@ -28,7 +28,7 @@
    ```
 
 3. 启动：`docker compose up -d`。
-4. 浏览器打开 `http://<NAS-IP>:8080`，默认账号 `admin`，默认口令 `123admin456`。
+4. 浏览器打开 `http://<NAS-IP>:18333`，默认账号 `admin`，默认口令 `123admin456`。
 
 数据说明：
 
@@ -77,7 +77,15 @@ fnpack build --directory fnos --nosign
 
 ### 统一网关（手机 App / 远程访问）
 
-fpk 通过飞牛**统一网关**接入：`app/ui/config` 声明 `gatewayPrefix=/app/lenomusic-web` 与 `gatewaySocket=lenomusic-web.sock`，`cmd/main` 启动 `fnos-bridge`（静态编译小工具）把 Unix Socket 转发到本机 `127.0.0.1:18333`。访问地址为 `http://<NAS>/app/lenomusic-web`（或飞牛桌面/手机 App 内打开），远程访问由飞牛网关转发，不再依赖单独暴露 18333 端口。
+fpk 通过飞牛**统一网关**接入：`app/ui/config` 声明 `gatewayPrefix=/app/lenomusic-web` 与 `gatewaySocket=lenomusic-web.sock`，`cmd/main` 启动 `fnos-bridge`（静态编译小工具）把 Unix Socket 转发到本机 `127.0.0.1:${PORT}`（默认 18333）。访问地址为 `http://<NAS>/app/lenomusic-web`（或飞牛桌面/手机 App 内打开），远程访问由飞牛网关转发，不再依赖单独暴露 18333 端口。
+
+### 服务端口可配置（fnOS 1.2.1200 及以上）
+
+- 安装向导「服务端口」默认填 `18333`，可改成 1024–65535 之间的其他端口；安装向导提交的值写入 `etc/lenomusic-web.conf`，`cmd/main` 启动时读取。
+- 安装后可在应用中心「LenoMusic → 设置 → 配置」里修改端口：保存后旧端口 → 新端口，服务自动重启；留空则不改。新端口被占用时拒绝修改并保持原端口。
+- `manifest` 写 `service_port = ${wizard_port}` 且 `checkport = true`，应用中心启动前按向导端口做占用检查；因此 `os_min_version` 抬到 `1.2.1200`，低于该版本的 fnOS 无法安装本版。
+- 端口来源优先级：`etc/lenomusic-web.conf` → 环境变量 `wizard_port` → `LENOMUSIC_PORT` → `TRIM_SERVICE_PORT` → 默认 18333。
+- `cmd/main` 的 `status` 只看「自家进程在 + 端口在监听」（读 `/proc/net/tcp`），不再请求 `/api/health`，避免单线程服务繁忙时被误判为未运行而反复重启；`start` 会先清理自家残留进程，端口被其他进程占用时把明确提示写入 `$TRIM_TEMP_LOGFILE` 并记到日志。
 
 - 应用仍保留自己的访问口令（默认 `admin / 123admin456`）。
 - `config/resource` 声明 `trim.file.sharedAccess` 与 `trim.file.userAccess`，用于在目录选择器里读取飞牛已授权给本应用的目录；目录选择器只显示这些授权目录与应用自己的数据/下载目录。
@@ -86,24 +94,28 @@ fpk 通过飞牛**统一网关**接入：`app/ui/config` 声明 `gatewayPrefix=/
 
 ```
 fnos/
-├── manifest                 应用标识 lenomusic-web / 版本 / 平台 x86 / 端口 18333
+├── manifest                 应用标识 lenomusic-web / 版本 / 平台 x86 / 端口 ${wizard_port}（默认 18333）
 ├── ICON.PNG, ICON_256.PNG   应用图标（64 / 256）
 ├── config/privilege         run-as: package（普通应用用户，非 root）
 ├── config/resource          {}（用户目录由用户在应用设置里授权）
-├── app/ui/config            桌面入口：iframe + 端口服务（18333）+ 手机容器样式
+├── app/ui/config            桌面入口：iframe + 网关 Socket + 手机容器样式
 ├── app/ui/images/icon_*.png
 ├── app/server/lenomusic-web Linux x64 单文件二进制
-├── app/server/fnos-bridge   网关桥接（Unix Socket → 127.0.0.1:18333）静态二进制
+├── app/server/fnos-bridge   网关桥接（Unix Socket → 127.0.0.1:${PORT}）静态二进制
 ├── app/server/public/       前端单页
 ├── cmd/main                 start / stop / status 生命周期脚本
+├── cmd/install_callback     记录安装向导端口到 etc/lenomusic-web.conf
+├── cmd/config_callback      应用设置改端口：写配置并重启服务
 ├── cmd/*_init|*_callback    其余生命周期钩子
+├── wizard/install           安装时填写服务端口（wizard_port，默认 18333）
+├── wizard/config            应用中心「设置 → 配置」修改端口
 └── wizard/uninstall         卸载时选择保留数据（默认）/ 删除数据
 ```
 
 说明：
 
 - 数据目录：`${TRIM_PKGVAR}/data`（配置、口令、历史、下载目录 `${TRIM_PKGVAR}/data/downloads`）。
-- 访问入口：端口服务 `http://<NAS-IP>:18333`（内置访问口令）。统一网关（Unix Socket `app.sock`）需要 LenoHTTP 支持 Unix Socket，计划在后续版本评估，不影响当前端口服务上架。
+- 访问入口：端口服务 `http://<NAS-IP>:18333`（内置访问口令），端口可在安装向导或应用设置中修改。
 - 用户在应用设置中授权目录后，可在应用内「设置 → 音乐库与补全 → 添加目录」添加为音乐库根目录。
 - 升级或修改内容后必须重新 `fnpack build` 签名打包，并重新安装测试。
 
@@ -114,8 +126,8 @@ fnos/
 
 ## 排障
 
-- 打不开页面：检查端口是否被占用（默认 8080 / fpk 18333）、飞牛防火墙是否放行。
+- 打不开页面：检查端口是否被占用（默认 18333；Docker 宿主机端口由 `LENOMUSIC_PORT` 决定）、飞牛防火墙是否放行；fpk 被占用时到应用中心「LenoMusic → 设置 → 配置」改端口，或查看 `${TRIM_PKGVAR}/lenomusic-web.log` 中的 `start failed` 记录。
 - 登录被锁定：连续输错 5 次锁定 5 分钟；忘记口令可删除 `data/auth.json` 后重启恢复默认 `admin / 123admin456`。
 - 搜索无结果：部分平台接口可能临时限流，稍后重试或减少音源。
 - 权限问题：确保挂载目录对运行用户可写（Docker 默认 root；fpk 为应用用户）。
-- 日志：Docker `docker logs -f lenomusic-web`；fpk `${TRIM_PKGVAR}/lenomusic-web.log`。
+- 日志：Docker `docker logs -f lenomusic-web`；fpk `${TRIM_PKGVAR}/lenomusic-web.log`；应用内「设置 → 关于 → 导出诊断包」可导出含诊断日志（`${TRIM_PKGVAR}/data/logs/app.log`）与资源摘要的排障包。

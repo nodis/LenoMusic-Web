@@ -138,7 +138,9 @@ td.no-wrap{white-space:nowrap}
   .topbar{padding:0 14px}
   .stats{grid-template-columns:repeat(3,1fr)}
 }
+.show-m{display:none}
 @media (max-width:899px){
+  .show-m{display:block}
   .app{flex-direction:column}
   .side{width:100%;flex:0 0 auto;height:auto;position:fixed;bottom:0;top:auto;left:0;right:0;flex-direction:row;z-index:40;border-top:1px solid #1F2937}
   .brand{display:none}
@@ -300,8 +302,8 @@ td.no-wrap{white-space:nowrap}
           </div>
           <div class="tbl-wrap">
             <table>
-              <thead><tr><th>#</th><th>歌名</th><th>歌手</th><th class="hide-m">音源</th><th>状态</th><th>进度</th><th class="hide-m">大小</th></tr></thead>
-              <tbody id="taskBody"><tr><td colspan="7" class="empty">还没有下载任务</td></tr></tbody>
+              <thead><tr><th>#</th><th>歌名</th><th>歌手</th><th class="hide-m">音源</th><th>状态</th><th>进度</th><th class="hide-m">大小</th><th class="hide-m">保存位置</th></tr></thead>
+              <tbody id="taskBody"><tr><td colspan="8" class="empty">还没有下载任务</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -454,7 +456,14 @@ td.no-wrap{white-space:nowrap}
             <div class="row">
               <button class="btn primary" id="btnUpgScan">检查音质升级</button>
               <button class="btn" id="btnUpgApply" disabled>升级所选</button>
-              <span class="muted" id="upgInfo">优先检查曲目页勾选的歌；没勾选则检查当前筛选里低音质（< 无损）的曲目。原文件自动备份到 .recycle/upgrade-backup</span>
+              <label class="muted">目标音质
+                <select id="upgTarget">
+                  <option value="4">无损及以上（推荐）</option>
+                  <option value="3">320K</option>
+                  <option value="2">160K</option>
+                </select>
+              </label>
+              <span class="muted" id="upgInfo">优先检查曲目页勾选的歌；没勾选则检查当前筛选里低于目标音质的曲目。原文件自动备份到 .recycle/upgrade-backup</span>
             </div>
             <div class="row hidden" id="upgProgressRow" style="margin-top:10px">
               <span class="muted" id="upgProgressTxt"></span>
@@ -601,9 +610,15 @@ td.no-wrap{white-space:nowrap}
                 <label class="ck"><input type="checkbox" id="setCover"> 封面</label>
                 <label class="ck"><input type="checkbox" id="setEmbed"> 内嵌到音频</label>
               </span>
+              <span class="muted">保存位置</span><span>
+                <div class="row">
+                  <select id="setOutdirSel" style="max-width:100%;min-width:240px"></select>
+                </div>
+                <div class="muted" style="margin-top:4px">保存位置：<span id="setOutdirCur" class="mono"></span></div>
+                <div class="muted" style="margin-top:2px">下载的文件保存在这里。可选「默认下载目录」或已添加的可写音乐库根目录；选成音乐库根目录后，下载完成即可在音乐库看到。改完点「保存设置」即刻生效。</div>
+              </span>
               <span></span><span><button class="btn primary" id="btnSetSave">保存设置</button></span>
             </div>
-            <div class="muted" style="margin-top:10px">下载目录：<span id="setOutdir" class="mono"></span>（由环境变量 LENOMUSIC_DOWNLOAD 决定，Docker 中为 /downloads）</div>
           </div>
         </div>
 
@@ -724,7 +739,8 @@ td.no-wrap{white-space:nowrap}
             <div class="row">
               <button class="btn sm" id="btnLogLoad">查看最近 200 行</button>
               <button class="btn sm" id="btnLogDl">下载日志</button>
-              <span class="muted" id="logInfo">用于排查启动失败 / 闪退 / 慢接口</span>
+              <button class="btn sm" id="btnLogDiag">导出诊断包</button>
+              <span class="muted" id="logInfo">用于排查启动失败 / 闪退 / 慢接口；诊断包含运行环境、资源占用与最近日志（已脱敏，不含歌名/关键词/口令）</span>
             </div>
             <pre id="logBox" class="mono" style="display:none;max-height:320px;overflow:auto;background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:10px;font-size:12px;white-space:pre-wrap;margin-top:8px"></pre>
           </div>
@@ -872,7 +888,10 @@ document.querySelectorAll('.tabs').forEach(tb=>{
 });
 function onTabShow(){
   if(curTab==='download') loadTasks();
-  if(curTab==='library'){ ensureRoots(); }
+  if(curTab==='library'){
+    ensureRoots();
+    if(S.libStale && S.libRoot && !$('lib-tracks').classList.contains('hidden')){ S.libStale=false; setTimeout(()=>libScan(), 300); }
+  }
   if(curTab==='settings') loadSettings();
 }
 async function onLibSub(sub){
@@ -931,6 +950,14 @@ function rowRank(r){
   }
   return 0;
 }
+function qualityName(rank){
+  if(rank>=5) return 'Hi-Res';
+  if(rank===4) return '无损';
+  if(rank===3) return '320K';
+  if(rank===2) return '160K';
+  if(rank===1) return '低码率';
+  return '未知音质';
+}
 function qualityBadgeByRank(rank){
   if(rank>=5) return '<span class="badge hires">Hi-Res</span>';
   if(rank===4) return '<span class="badge lossless">无损</span>';
@@ -968,19 +995,40 @@ function histHitFor(title, artist){
 
 // ===== 搜索（按歌曲分组，展示多平台版本 + 本地/历史命中 + 试听） =====
 function pickedSrcs(){ return Array.from(document.querySelectorAll('#searchSrcs input:checked')).map(x=>x.dataset.src); }
+let SEARCH={running:false, jobId:''};
 async function doSearch(){
+  // 搜索中再点一次 = 取消（FB-007：搜索在后台线程跑，取消只影响未开始的音源）
+  if(SEARCH.running){ await post('/api/search/cancel',{}); $('searchInfo').textContent='正在取消搜索…'; return; }
   const q=$('q').value.trim(); if(!q){ toast('请输入关键词'); return; }
-  $('searchInfo').textContent='搜索中…（多音源同时检索，可能需要几秒）'; $('btnSearch').disabled=true;
-  const d = await api('/api/search?q='+encodeURIComponent(q)+'&limit='+encodeURIComponent($('sLimit').value||20)+'&srcs='+encodeURIComponent(pickedSrcs().join(',')));
-  $('btnSearch').disabled=false;
-  if(!d.ok){ $('searchInfo').textContent=d.error||'搜索失败'; return; }
-  S.rows=d.rows||[]; S.checked=new Set();
+  const limit=$('sLimit').value||20;
+  const start=await api('/api/search/start?q='+encodeURIComponent(q)+'&limit='+encodeURIComponent(limit)+'&srcs='+encodeURIComponent(pickedSrcs().join(',')));
+  if(!start.ok){ $('searchInfo').textContent=start.error||'搜索失败'; return; }
+  SEARCH.running=true; SEARCH.jobId=start.id||'';
+  $('btnSearch').textContent='取消搜索';
+  $('searchInfo').textContent='搜索中…（后台进行，不影响其它操作）';
+  let last=null, t0=Date.now();
+  while(true){
+    await new Promise(r=>setTimeout(r,400));
+    last=await api('/api/search/status?id='+encodeURIComponent(SEARCH.jobId));
+    if(!last||!last.ok) break;
+    if(!last.running||last.done) break;
+    const done=(last.stats||[]).length;
+    $('searchInfo').textContent='搜索中…已完成 '+done+' 个音源'+(last.cancelled?'（正在取消）':'');
+    if(Date.now()-t0>60000){ await post('/api/search/cancel',{}); }
+  }
+  SEARCH.running=false; $('btnSearch').textContent='搜索';
+  if(!last||!last.ok){ $('searchInfo').textContent=(last&&last.error)||'搜索失败'; return; }
+  S.rows=last.rows||[]; S.checked=new Set();
   // 本地库 + 下载历史（用于命中提示）
   try {
     const hd=await api('/api/history?filter=all'); if(hd.ok) S.histIndex=hd.records||[];
     await loadLocalIndex();
   } catch(e){}
-  $('searchInfo').textContent='共 '+S.rows.length+' 个平台版本（'+(d.took/1000).toFixed(1)+' 秒）';
+  const errs=(last.stats||[]).filter(x=>x.err);
+  let msg='共 '+S.rows.length+' 个平台版本（'+((last.took||0)/1000).toFixed(1)+' 秒）';
+  if(last.cancelled) msg+=' · 已取消';
+  if(errs.length) msg+=' · '+errs.length+' 个音源异常：'+errs.map(x=>srcName(x.src)+'（'+x.err+'）').join('、');
+  $('searchInfo').textContent=msg;
   renderSearch();
 }
 let searchGroups=[];
@@ -1016,7 +1064,8 @@ function renderSearch(){
       const r=S.rows[i];
       const up=(lh && rowRank(r)>Number(lh.rank||0))?'<span class="badge warn">比本地音质好</span>':'';
       html+=`<tr><td><input type="checkbox" data-i="${i}" ${S.checked.has(i)?'checked':''}></td>
-        <td class="title-cell" title="${esc(r.name)}">${esc(r.name)}${i===g.best?' <span class="badge ok">推荐</span>':''} ${up}</td>
+        <td class="title-cell" title="${esc(r.name)}">${esc(r.name)}${i===g.best?' <span class="badge ok">推荐</span>':''} ${up}
+          <div class="show-m muted" style="font-size:12px;margin-top:2px">${esc(qualityName(rowRank(r)))}${r.sizetext?(' · '+esc(r.sizetext)):''}${r.src?(' · '+esc(srcName(r.src))):''}</div></td>
         <td class="title-cell">${esc(r.artist)}</td><td class="hide-m title-cell">${esc(r.album)}</td>
         <td class="hide-m no-wrap">${esc(r.duration)}</td><td>${qualityBadgeByRank(rowRank(r))}</td>
         <td class="hide-m no-wrap">${esc(r.sizetext)}</td><td class="hide-m">${esc(srcName(r.src))}</td>
@@ -1041,6 +1090,7 @@ async function downloadItems(items, force){
 function pctOf(t){
   const st=t.status||'';
   if(st==='完成') return 100;
+  if(st.indexOf('已存在')===0) return 100;
   if(st.indexOf('失败')===0||st==='已取消') return 100;
   if(!t.exp||t.exp<=0) return 0;
   return Math.min(100, Math.round(t.got*100/t.exp));
@@ -1055,18 +1105,34 @@ async function pollTasks(){
   if(d.running||active>0){ pill.classList.remove('hidden'); $('dlPillTxt').textContent='下载中 '+active+'/'+tasks.length; }
   else pill.classList.add('hidden');
   if(!$('view-download').classList.contains('hidden') && !$('dl-queue').classList.contains('hidden')) renderTasks(tasks,d);
+  // 下载完成后：提示实际保存路径；若正在看音乐库则自动增量刷新（FIX-03/04）
+  S._taskSt = S._taskSt || {};
+  let finished=[];
+  tasks.forEach(t=>{
+    const prev=S._taskSt[t.id];
+    if(prev !== undefined && prev !== '完成' && t.status === '完成') finished.push(t);
+    S._taskSt[t.id]=t.status;
+  });
+  if(finished.length){
+    const last=finished[finished.length-1];
+    toast('下载完成，已保存到：'+(last.path||'（路径未知）'));
+    const tracksVisible = !$('view-library').classList.contains('hidden') && !$('lib-tracks').classList.contains('hidden');
+    if(tracksVisible && S.libRoot){ libScan(); }
+    else { S.libStale=true; }
+  }
 }
 function renderTasks(tasks,d){
   $('taskInfo').textContent=(d.running?'正在下载':'空闲')+' · 共 '+tasks.length+' 条任务';
   const tb=$('taskBody');
-  if(!tasks.length){ tb.innerHTML='<tr><td colspan="7" class="empty">还没有下载任务</td></tr>'; return; }
+  if(!tasks.length){ tb.innerHTML='<tr><td colspan="8" class="empty">还没有下载任务</td></tr>'; return; }
   tb.innerHTML=tasks.slice().reverse().map(t=>{
     const p=pctOf(t);
-    const cls=t.status==='完成'?'ok':(t.status.indexOf('失败')===0?'bad':(t.status==='已取消'?'gray':''));
+    const cls=t.status==='完成'?'ok':(t.status.indexOf('失败')===0?'bad':(t.status==='已取消'||t.status.indexOf('已存在')===0?'gray':''));
     return `<tr><td>${t.id}</td><td class="title-cell" title="${esc(t.name)}">${esc(t.name)}</td><td class="title-cell">${esc(t.artist)}</td>
-      <td class="hide-m">${esc(srcName(t.src))}</td><td><span class="badge ${cls}">${esc(t.status)}</span></td>
+      <td class="hide-m">${esc(srcName(t.src))}</td><td><span class="badge ${cls}">${esc(t.status)}</span>${t.path?`<div class="show-m muted" style="font-size:11px;word-break:break-all;margin-top:3px">${esc(t.path)}</div>`:''}</td>
       <td class="no-wrap"><span class="bar"><i style="width:${p}%"></i></span> <span class="muted">${p}%</span></td>
-      <td class="hide-m">${esc(t.sizetext||fmtBytes(t.exp))}</td></tr>`;
+      <td class="hide-m">${esc(t.sizetext||fmtBytes(t.exp))}</td>
+      <td class="hide-m title-cell" style="font-size:12px;word-break:break-all" title="${esc(t.path||'')}">${t.path?esc(t.path):'<span class="muted">—</span>'}</td></tr>`;
   }).join('');
 }
 async function loadTasks(){ const d=await api('/api/tasks'); if(d.ok) renderTasks(d.tasks||[],d); }
@@ -1082,7 +1148,7 @@ async function loadHistory(){
   tb.innerHTML=recs.map(r=>{
     const cls=r.status.indexOf('完成')>=0?'ok':(r.status.indexOf('失败')>=0?'bad':'gray');
     const canRetry=r.status.indexOf('失败')>=0||r.status.indexOf('取消')>=0;
-    return `<tr><td class="title-cell" title="${esc(r.label)}">${esc(r.label)}</td><td class="hide-m">${esc(r.ext)}</td><td class="hide-m">${esc(r.size)}</td>
+    return `<tr><td class="title-cell" title="${esc(r.label)}">${esc(r.label)}${r.path?`<div class="muted" style="font-size:11px;word-break:break-all;font-weight:400">${esc(r.path)}</div>`:''}</td><td class="hide-m">${esc(r.ext)}</td><td class="hide-m">${esc(r.size)}</td>
       <td><span class="badge ${cls}">${esc(r.status)}</span></td><td class="hide-m no-wrap">${esc(r.time)}</td><td class="hide-m">${esc(srcName(r.src))}</td>
       <td class="no-wrap">${canRetry?`<button class="btn sm" data-hretry="${r.index}">重下</button> `:''}<button class="btn sm danger" data-hdel="${r.index}">删除</button></td></tr>`;
   }).join('');
@@ -1243,6 +1309,7 @@ async function ensureRoots(silent){
   S.libRoot=sel.value;
   updateRootTip();
   renderRoots();
+  if(typeof renderOutdirOptions==='function') renderOutdirOptions();
 }
 function curRoot(){ return S.roots.find(r=>r.path===S.libRoot) || null; }
 function updateRootTip(){
@@ -1693,8 +1760,9 @@ let upgRows = [];
 async function upgPreview(paths){
   const root=$('libRoot').value; if(!root){ toast('请先添加根目录'); return; }
   if(!paths || !paths.length){ toast('没有可检查的曲目'); return; }
-  $('upgInfo').textContent='已提交后台检查 '+paths.length+' 首（多平台匹配较慢，可稍候，离开本页不中断）…'; $('btnUpgScan').disabled=true;
-  const d=await post('/api/library/upgrade/preview',{root, paths});
+  const targetRank=+($('upgTarget')?$('upgTarget').value:4)||4;
+  $('upgInfo').textContent='已提交后台检查 '+paths.length+' 首（目标：'+qualityName(targetRank)+'，多平台匹配较慢，可稍候，离开本页不中断）…'; $('btnUpgScan').disabled=true;
+  const d=await post('/api/library/upgrade/preview',{root, paths, targetRank});
   $('btnUpgScan').disabled=false;
   if(!d.ok){ $('upgInfo').textContent=d.error||'检查失败'; toast(d.error||'检查失败'); return; }
   upgRows=[]; renderUpg();
@@ -1720,7 +1788,8 @@ async function pollUpgPrev(){
   if(!s.total) return;
   upgRows=(s.rows||[]).map(r=>({...r, checked: !!r.hasUpgrade, pick:0}));
   const n=upgRows.filter(r=>r.hasUpgrade).length;
-  $('upgInfo').textContent='检查 '+upgRows.length+' 首，找到 '+n+' 首可升级（勾选后点「升级所选」；可先试听再选）';
+  const reached=upgRows.filter(r=>r.meetsTarget).length;
+  $('upgInfo').textContent='检查 '+upgRows.length+' 首（目标音质：'+qualityName(s.targetRank||4)+'），'+reached+' 首已达目标，找到 '+n+' 首可升级（勾选后点「升级所选」；可先试听再选）';
   $('btnUpgApply').disabled = !n;
   renderUpg();
 }
@@ -1729,7 +1798,7 @@ function renderUpg(){
   if(!upgRows.length){ tb.innerHTML='<tr><td colspan="6" class="empty">没有检查结果</td></tr>'; return; }
   tb.innerHTML=upgRows.map((r,i)=>{
     const cands=r.cands||[];
-    let sel='<span class="muted">已是最佳 / 无更高版本</span>';
+    let sel='<span class="muted">'+(r.meetsTarget?'已达目标音质':'无更高版本')+'</span>';
     if(cands.length){
       sel='<select data-upgpick="'+i+'" style="max-width:100%">'+cands.map((c,k)=>`<option value="${k}" ${k===r.pick?'selected':''}>${esc(c.quality)} · ${esc(srcName(c.src))} · ${esc(c.name)} - ${esc(c.artist)} · ${esc(c.ext)} ${esc(c.sizetext)}</option>`).join('')+'</select>';
     }
@@ -2232,11 +2301,25 @@ function syncPresetFromInput(selId, inputId){
   const opts=Array.from(sel.options).map(o=>o.value).filter(x=>x&&x!=='__custom');
   if(opts.includes(v)) sel.value=v; else if(opts.includes('__custom')) sel.value='__custom';
 }
+function renderOutdirOptions(){
+  const sel=$('setOutdirSel'); if(!sel) return;
+  const s=S.settings||{};
+  const cur=s.outdir||s.outdirDefault||'';
+  const def=s.outdirDefault||'';
+  const opts=[];
+  if(def) opts.push({v:def, label:'默认下载目录（'+def+'）'});
+  (S.roots||[]).forEach(r=>{ if(!r.readonly && r.path!==def) opts.push({v:r.path, label:r.name+' · '+r.path}); });
+  if(cur && !opts.some(o=>o.v===cur)) opts.push({v:cur, label:'当前保存位置（'+cur+'）'});
+  sel.innerHTML=opts.map(o=>`<option value="${esc(o.v)}">${esc(o.label)}</option>`).join('');
+  if(cur) sel.value=cur;
+  const r=(S.roots||[]).find(x=>cur && (cur===x.path || cur.indexOf(x.path+'/')===0));
+  const tip=$('setOutdirCur'); if(tip) tip.textContent=(r?('属于音乐库根目录「'+r.name+'」'):'默认下载目录')+'：'+(cur||'—');
+}
 async function loadSettings(applyForm){
   const d=await api('/api/settings');
   if(!d.ok) return;
   const s=d.settings; S.settings=s;
-  $('setOutdir').textContent=s.outdir;
+  renderOutdirOptions();
   if(applyForm===false) return;
   $('setLimit').value=s.limit||20; $('setNameOrder').value=s.nameorder||'name_artist';
   $('setPathTpl').value=s.pathTpl||''; $('setNameTpl').value=s.nameTpl||'';
@@ -2263,8 +2346,10 @@ async function saveSettings(){
   const body={sources:srcs, limit:+$('setLimit').value||20, nameorder:$('setNameOrder').value, conflict:$('setConflict').value,
     lyric:$('setLyric').checked, cover:$('setCover').checked, embed:$('setEmbed').checked,
     pathTpl:$('setPathTpl').value, nameTpl:$('setNameTpl').value, importLimit:+$('setImpLimit').value||10};
+  const selOut=$('setOutdirSel'); if(selOut && selOut.value) body.outdir=selOut.value;
   const d=await post('/api/settings',body);
-  toast(d.ok?'设置已保存':'保存失败');
+  if(d.ok){ S.settings=d.settings||S.settings; await ensureRoots(); renderOutdirOptions(); }
+  toast(d.ok?'设置已保存':'保存失败'+(d.error?('：'+d.error):''));
 }
 async function saveTpl(){
   const d=await post('/api/settings',{pathTpl:$('setPathTpl').value,nameTpl:$('setNameTpl').value});
@@ -2374,6 +2459,7 @@ $('btnIgnRefresh').onclick=loadIgnores;
 $('btnIgnClear').onclick=ignClear;
 $('btnLogLoad').onclick=loadLog;
 $('btnLogDl').onclick=()=>{ location.href=U('/api/log/download'); };
+$('btnLogDiag').onclick=()=>{ location.href=U('/api/log/download?diag=1'); };
 $('btnOrgApply').onclick=orgApply;
 $('btnOrgUndo').onclick=orgUndo;
 $('btnRecRefresh').onclick=loadRecycle;

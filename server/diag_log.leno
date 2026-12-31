@@ -1,0 +1,207 @@
+// log.leno — 诊断日志（0.2.7 FB-008）
+//
+// 设计：
+//   · 统一格式 `YYYY-MM-DD HH:MM:SS LEVEL [模块] 消息`，落盘到 <data>/logs/app.log
+//   · 5MB 轮转，app.log → app.log.1 → app.log.2 → app.log.3（超过 3 份丢最旧）
+//   · 级别由环境变量 LENOMUSIC_LOG_LEVEL 控制（debug / info / warn / error，默认 info）
+//   · 隐私红线：不写歌名、歌手、专辑、搜索关键词、完整文件路径、口令与会话 token
+//     （只写数量、耗时、错误分类、根目录序号等可脱敏信息）
+//   · 日志失败绝不拖垮业务：所有写入都 try/catch 吞掉
+import dirs
+import files
+import times
+import "Sys" as sys
+
+const int MAX_BYTES = 5242880
+
+func data_dir(): string {
+    string d = _env_or("LENOMUSIC_DATA", "")
+    if d != "" { return d }
+    string base = _env_or("XDG_CONFIG_HOME", "")
+    if base == "" {
+        string home = _env_or("HOME", "")
+        if home == "" { base = _tmpdir() } else { base = dirs.join(home, ".config") }
+    }
+    return dirs.join(base, "LenoMusicWeb")
+}
+
+export func logs_dir(): string {
+    return dirs.join(data_dir(), "logs")
+}
+
+export func log_file(): string {
+    return dirs.join(logs_dir(), "app.log")
+}
+
+func level_num(string name): int {
+    string s = name.trim().to_lower()
+    if s == "debug" { return 10 }
+    if s == "warn" or s == "warning" { return 30 }
+    if s == "error" { return 40 }
+    if s == "off" { return 100 }
+    return 20
+}
+
+func cur_level(): int {
+    string v = _env_or("LENOMUSIC_LOG_LEVEL", "")
+    if v == "" { return 20 }
+    return level_num(v)
+}
+
+func rotate_if_needed(string p) {
+    try {
+        if not files.exists(p) { return }
+        var s = dirs.stat(p)
+        if not s.exists { return }
+        if _int(s.size) <= MAX_BYTES { return }
+        // .2 → .3，.1 → .2，app.log → .1
+        string p3 = p + ".3"
+        string p2 = p + ".2"
+        string p1 = p + ".1"
+        try { if files.exists(p3) { files.delete(p3) } } catch e0 { return }
+        if files.exists(p2) { dirs.rename(p2, p3) }
+        if files.exists(p1) { dirs.rename(p1, p2) }
+        dirs.rename(p, p1)
+    } catch e {
+        return
+    }
+}
+
+func write_line(int lv, string lvname, string mod, string msg) {
+    try {
+        if lv < cur_level() { return }
+        string d = logs_dir()
+        if not dirs.exists(d) { dirs.mkdir_p(d) }
+        string p = log_file()
+        rotate_if_needed(p)
+        string line = times.format(times.now(), "%Y-%m-%d %H:%M:%S") + " " + lvname + " [" + mod + "] " + msg
+        var f = files.open(p, "a")
+        if f != null {
+            f.writeln(line)
+            f.close()
+        }
+    } catch e {
+        return
+    }
+}
+
+export func debug(string mod, string msg) { write_line(10, "DEBUG", mod, msg) }
+export func info(string mod, string msg) { write_line(20, "INFO", mod, msg) }
+export func warn(string mod, string msg) { write_line(30, "WARN", mod, msg) }
+export func error(string mod, string msg) { write_line(40, "ERROR", mod, msg) }
+
+// 启动环境摘要（一行多项，便于诊断包第一屏看清部署形态）
+export func env_summary(string ver, int port): string {
+    string plat = "docker"
+    if _env_or("TRIM_PKGVAR", "") != "" or _env_or("TRIM_APPDEST", "") != "" { plat = "fnos" }
+    string data = data_dir()
+    string dl = _env_or("LENOMUSIC_DOWNLOAD", "")
+    string pub = _env_or("LENOMUSIC_PUBLIC", "")
+    string home = _env_or("HOME", "")
+    return "version=" + ver + " platform=" + plat + " port=" + _str(port)
+        + " data=" + data + " download=" + dl + " public=" + pub + " home=" + home
+}
+
+// 进程资源快照：RSS / 线程数 / 句柄数 / 根分区剩余（都来自 /proc，无外部依赖）
+export func resource_snapshot(): Dict {
+    int rssKb = 0
+    int threadCount = 0
+    try {
+        string raw = files.read("/proc/self/status")
+        for raw.split("\n") to line0 {
+            string ln = _str(line0)
+            if ln.starts_with("VmRSS:") {
+                Array[string] ps = ln.split(" ")
+                int i = 1
+                while i < ps.len() {
+                    string tk = _str(ps[i]).trim()
+                    if tk != "" {
+                        rssKb = _int(tk)
+                        break
+                    }
+                    i = i + 1
+                }
+            } eif ln.starts_with("Threads:") {
+                Array[string] ps2 = ln.split(" ")
+                int i2 = 1
+                while i2 < ps2.len() {
+                    string tk2 = _str(ps2[i2]).trim()
+                    if tk2 != "" {
+                        threadCount = _int(tk2)
+                        break
+                    }
+                    i2 = i2 + 1
+                }
+            }
+        }
+    } catch e {
+        rssKb = 0
+    }
+    int fds = 0
+    try { fds = dirs.listdir("/proc/self/fd").len() } catch e2 { fds = -1 }
+    int diskFreeMb = -1
+    try {
+        var r = sys.exec("df -k / | tail -n 1", 2000)
+        string o = _str(r.get("out", "")).trim()
+        Array[string] cols = o.split(" ")
+        Array[string] ne = []
+        for cols to c0 {
+            string c = _str(c0).trim()
+            if c != "" { ne.add(c) }
+        }
+        if ne.len() >= 4 { diskFreeMb = _int(ne[3]) / 1024 }
+    } catch e3 {
+        diskFreeMb = -1
+    }
+    return {rssKb: rssKb, threads: threadCount, fds: fds, diskFreeMb: diskFreeMb}
+}
+
+export func resource_text(): string {
+    Dict r = resource_snapshot()
+    int rss = _int(r.get("rssKb", 0))
+    int th = _int(r.get("threads", 0))
+    int fds = _int(r.get("fds", -1))
+    int disk = _int(r.get("diskFreeMb", -1))
+    string s1 = "rss=NAKB"
+    if rss > 0 { s1 = "rss=" + _str(rss) + "KB" }
+    string s2 = "threads=NA"
+    if th > 0 { s2 = "threads=" + _str(th) }
+    string s3 = "fds=NA"
+    if fds >= 0 { s3 = "fds=" + _str(fds) }
+    string s4 = "diskFree=NA"
+    if disk >= 0 { s4 = "diskFree=" + _str(disk) + "MB" }
+    return s1 + " " + s2 + " " + s3 + " " + s4
+}
+
+// 取日志尾部若干行（导出诊断包 / 旧接口 /api/log/tail 共用）
+export func tail_lines(int n): Array[string] {
+    string p = log_file()
+    string txt = ""
+    try { if files.exists(p) { txt = files.read(p) } } catch e { txt = "" }
+    if txt.len() > 524288 { txt = txt.slice(txt.len() - 524288, txt.len() - 1) }
+    Array[string] all = txt.split("\n")
+    Array[string] out = []
+    int start = all.len() - n
+    if start < 0 { start = 0 }
+    int i = start
+    while i < all.len() {
+        out.add(all[i])
+        i = i + 1
+    }
+    return out
+}
+
+// 诊断包（纯文本，便于直接发给开发者）：环境 + 资源 + 最近日志
+export func diag_bundle(string ver, int port): string {
+    string sep = "----------------------------------------"
+    string out = "LenoMusic-Web 诊断包\n"
+    out = out + "生成时间：" + times.format(times.now(), "%Y-%m-%d %H:%M:%S") + "\n"
+    out = out + "版本：" + ver + "\n"
+    out = out + "环境：" + env_summary(ver, port) + "\n"
+    out = out + "资源：" + resource_text() + "\n"
+    out = out + "日志文件：" + log_file() + "\n"
+    out = out + "说明：日志已脱敏，不含歌名、歌手、搜索关键词、口令与会话令牌。\n"
+    out = out + sep + "\n最近日志：\n"
+    for tail_lines(800) to ln { out = out + _str(ln) + "\n" }
+    return out
+}

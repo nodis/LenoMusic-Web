@@ -6,7 +6,9 @@ services:
     container_name: lenomusic-web
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # 宿主机端口默认 18333（与飞牛 fpk 一致）；想用别的端口：LENOMUSIC_PORT=8080 docker compose up -d
+      # 容器内固定监听 8080，下面的 PORT 一般不用改
+      - "${LENOMUSIC_PORT:-18333}:8080"
     volumes:
       - ./data:/data            # 口令 / 设置 / 下载历史 / 根目录配置
       - ./downloads:/downloads  # 下载的音乐文件（默认音乐库根目录）
