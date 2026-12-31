@@ -384,7 +384,7 @@ func h_roots_remove(Dict req): Dict {
     Dict body = req_json(req)
     string wantPath = roots.clean_path(_str(body.get("path", "")))
     int ri = roots.owner_of(wantPath)
-    if ri >= 0 and roots.is_within(st.effective_outdir(), roots.path_at(ri)) {
+    if ri >= 0 and roots.is_within(st.effective_outdir(), roots.path_at(ri)) and st.saved_outdir() != "" {
         return bad("该根目录是当前下载保存位置，请先在「设置 → 下载与音源」更改保存位置后再移除")
     }
     Dict r = roots.remove(_str(body.get("path", "")))

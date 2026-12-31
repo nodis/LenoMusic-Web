@@ -58,10 +58,23 @@ export func out_dir(): string {
     return dirs.join(data_dir(), "downloads")
 }
 
-// 当前生效的下载保存位置：设置里的 outdir 优先，空串回退默认下载目录
-export func effective_outdir(): string {
+// 用户显式选过的保存位置；空串 = 从未选过（可跟随音乐库根目录）
+export func saved_outdir(): string {
     dlset.DlSettings s = dlset.load()
-    string out = s.outdir.trim()
+    return s.outdir.trim()
+}
+
+// ★ 0.2.7（FB-010）：从未选过保存位置时由 roots 算出的跟随目录（仅内存态，不写入设置）
+var gAutoOutdir = ""
+
+export func set_auto_outdir(string p) {
+    gAutoOutdir = p.trim()
+}
+
+// 当前生效的下载保存位置：显式设置的 outdir 优先 → 跟随的音乐库根目录 → 默认下载目录
+export func effective_outdir(): string {
+    string out = saved_outdir()
+    if out == "" { out = gAutoOutdir }
     if out == "" { out = out_dir() }
     return out
 }
@@ -89,8 +102,7 @@ export func settings_dict(): Dict {
     dlset.DlSettings s = dlset.load()
     Array[string] srcs = s.sources
     if srcs.len() == 0 and not s.sourcesSet { srcs = default_sources() }
-    string out = s.outdir
-    if out == "" { out = out_dir() }
+    string out = effective_outdir()
     return {
         outdir: out,
         outdirDefault: out_dir(),
@@ -634,8 +646,7 @@ export func start_batch() {
     if s.lyric { flags.add("lyric") }
     if s.cover { flags.add("cover") }
     if s.embed { flags.add("embed") }
-    string out = s.outdir
-    if out == "" { out = out_dir() }
+    string out = effective_outdir()
     try {
         if not dirs.exists(out) { dirs.mkdir_p(out) }
     } catch e {
