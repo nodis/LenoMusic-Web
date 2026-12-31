@@ -18,6 +18,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cp dist/lenomusic-web-linux-x64 release-assets/
+          cp docker-compose.yml release-assets/
           cd public && zip -r ../release-assets/lenomusic-web-public.zip . && cd ..
           ls -la release-assets
 
@@ -31,3 +32,4 @@ jobs:
           files: |
             release-assets/lenomusic-web-linux-x64
             release-assets/lenomusic-web-public.zip
+            release-assets/docker-compose.yml

@@ -25,11 +25,39 @@ LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoM
 - **回收站**：删除 / 清理统一进入 `.recycle/日期/`，写入 `.nomedia` 与 `.plexignore`；按来源分组（手动回收 / 重复歌曲清理 / 音质升级备份 / 内嵌备份），可单文件还原 / 永久删除、清空本组；曲目页「移至回收站」提供 5 秒撤销提示。
 - **界面**：黑白极简风格，桌面 / 飞牛子窗口 / 手机 App 响应式适配，无外部 CDN 依赖。
 - **排障**：诊断日志按 5MB 自动轮转（`<数据目录>/logs/app.log`），记录启动环境、资源占用、慢请求、搜索与下载统计；「设置 → 关于」可导出诊断包（已脱敏，不含口令与 Cookie）。
-- **部署**：Docker Compose（ghcr.io 镜像）、docker run、飞牛 fpk（x86，统一网关接入，手机 App / 远程可访问，见 `docs/DEPLOY-fnOS.md`）。
+- **部署**：Docker Compose（镜像 `ghcr.io/nodis/lenomusic-web:latest`，[镜像页面](https://github.com/nodis/LenoMusic-Web/pkgs/container/lenomusic-web)）、docker run、飞牛 fpk（x86，统一网关接入，手机 App / 远程可访问，见 `docs/DEPLOY-fnOS.md`；已签名 fpk 与 `docker-compose.yml` 均可在 [Releases](https://github.com/nodis/LenoMusic-Web/releases) 附件下载）。
 
 ## 快速开始
 
 ### Docker Compose（推荐）
+
+**Docker 镜像**：`ghcr.io/nodis/lenomusic-web:latest`　→　镜像页面：<https://github.com/nodis/LenoMusic-Web/pkgs/container/lenomusic-web>
+（也可以在 GitHub Release 的附件里直接下载 `docker-compose.yml`：<https://github.com/nodis/LenoMusic-Web/releases>）
+
+**方式一：直接复制下面的 `docker-compose.yml`**，保存为 `docker-compose.yml` 后在该目录执行 `docker compose up -d`：
+
+```yaml
+services:
+  lenomusic-web:
+    image: ghcr.io/nodis/lenomusic-web:latest
+    # 想本地构建可改用：
+    # build: .
+    container_name: lenomusic-web
+    restart: unless-stopped
+    ports:
+      # 宿主机端口默认 18333（与飞牛 fpk 一致）；想用别的端口：LENOMUSIC_PORT=8080 docker compose up -d
+      # 容器内固定监听 8080，下面的 PORT 一般不用改
+      - "${LENOMUSIC_PORT:-18333}:8080"
+    volumes:
+      - ./data:/data            # 口令 / 设置 / 下载历史 / 根目录配置
+      - ./downloads:/downloads  # 下载的音乐文件（默认音乐库根目录）
+      # - /vol1/1000/Music:/music:ro   # 可选：挂载自己的音乐目录（只读），再到应用「设置 → 音乐库与补全」添加
+    environment:
+      - TZ=Asia/Shanghai
+      # - PORT=8080
+```
+
+**方式二：命令行拉取仓库后启动**：
 
 ```bash
 git clone https://github.com/nodis/LenoMusic-Web.git
@@ -55,7 +83,12 @@ docker run -d --name lenomusic-web \
 
 ### 飞牛 fnOS（fpk）
 
-见 `docs/DEPLOY-fnOS.md`。
+两种安装方式：
+
+- **应用中心安装**：在飞牛应用中心搜索「LenoMusic无损音乐下载器」安装，后续在应用中心更新。
+- **手动安装（不想等应用中心更新时）**：到 [Releases](https://github.com/nodis/LenoMusic-Web/releases) 下载最新版的 **已签名安装包** `lenomusic-web_<版本>_x86.fpk`，在飞牛「应用中心 → 手动安装」里选择该文件即可（签名包可直接安装，无需开发者模式）。
+
+详细说明（端口、权限、目录）见 `docs/DEPLOY-fnOS.md`。
 
 ## 环境变量
 
