@@ -251,7 +251,7 @@ table.search-table th.c-act{width:112px}
           </div>
           <div class="tbl-wrap">
             <table class="search-table">
-              <thead><tr><th class="c-chk"></th><th class="c-q">音质</th><th>歌名</th><th class="c-art hide-s">歌手</th><th class="hide-m">专辑</th><th class="hide-m">时长</th><th class="hide-m">大小</th><th class="hide-m">音源</th><th class="c-act"></th></tr></thead>
+              <thead><tr><th class="c-chk"></th><th class="c-q">音质</th><th>歌名</th><th class="c-art hide-s">歌手</th><th class="hide-m">专辑</th><th class="hide-m">时长</th><th class="hide-m">大小</th><th class="hide-m">音源</th><th class="c-act">操作</th></tr></thead>
               <tbody id="searchBody"><tr><td colspan="9" class="empty">输入关键词开始搜索</td></tr></tbody>
             </table>
           </div>
@@ -996,7 +996,7 @@ function fmtDur(v){
   const h=Math.floor(t/3600), m=Math.floor((t%3600)/60), s=t%60;
   return (h? h+':'+String(m).padStart(2,'0') : String(m))+':'+String(s).padStart(2,'0');
 }
-// 0.2.8：音质展示细化。无损显示格式（FLAC/APE/WAV/ALAC，码率明显高于 CD 时标 Hi-Res），
+// 0.2.7：音质展示细化。无损显示格式（FLAC/APE/WAV/ALAC，码率明显高于 CD 时标 Hi-Res），
 //   有损按 文件大小/时长 算实际平均码率（如 MP3 320K、MP3 122K），不再只显示「低码率」。
 function rowQuality(r){
   const e=String(r.ext||'').toLowerCase().replace(/^\./,'');

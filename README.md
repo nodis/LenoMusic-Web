@@ -1,6 +1,6 @@
 # LenoMusic-Web
 
-> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.8**。
+> **社区版 · 非官方项目**。LenoMusic 的 Web / NAS 版：浏览器访问，支持 Docker / Docker Compose 与飞牛 fnOS（fpk）。当前版本 **v0.2.7**。
 
 LenoMusic-Web 是基于 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache-2.0）的**社区非官方飞牛 NAS 版**，复用其 Leno 原生下载与整理核心，并参考 [Deen 音乐下载器](https://github.com/chongya369/music-downloader) 的 Web / Docker / fnOS 工程思路，做一个适合放在 NAS 上长期运行的 Web 版。本仓库保留原 LICENSE 与版权声明，不代表上游官方发布。
 

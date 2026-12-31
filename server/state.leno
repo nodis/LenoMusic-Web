@@ -22,7 +22,7 @@ import "../core/match_score.leno" as ms
 import "../core/name_template.leno" as ntpl
 import "./diag_log.leno" as lg
 
-export const string APP_VERSION = "0.2.8"
+export const string APP_VERSION = "0.2.7"
 
 // 问题反馈入口（金山文档智能表单，匿名免登录）。集中定义一处：前端「设置 → 关于」与 fnos/manifest 的 desc 同源。
 export const string FEEDBACK_URL = "https://f.wps.cn/g/XibGe01a/"
@@ -354,7 +354,7 @@ func probe_rows_phase_b(Array[Array[string]] out, int budgetMs): Array[Array[str
     return out
 }
 
-// 0.2.8：单音源子线程入口。通过独立子通道收集错误，结果一次性发回协调线程。
+// 0.2.7：单音源子线程入口。通过独立子通道收集错误，结果一次性发回协调线程。
 // 每个音源一个线程并行请求（不同平台各 1 次请求，不增加单平台频率 ⇒ 不额外触发风控）。
 func search_src_worker(string src, string kw, int limit, int capTo, Channel sub): int {
     int st0 = _int(times.ms())
@@ -392,7 +392,7 @@ func search_worker(string kw, Array[string] srcs, int limit, int budgetMs, Chann
     bool cancelled = false
     Channel sub = threads.channel(64)
     int started = 0
-    // 0.2.8：各音源并行启动（原先串行累加，4~5 个源最坏要几十秒）；谁先返回先展示谁。
+    // 0.2.7：各音源并行启动（原先串行累加，4~5 个源最坏要几十秒）；谁先返回先展示谁。
     for srcs to s0 {
         string src = _str(s0)
         // 单源超时：一般 8 秒；音乐库源接口本身就慢（实测 12–16 秒），单独放宽到 16 秒

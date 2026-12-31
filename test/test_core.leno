@@ -100,7 +100,7 @@ main() {
     chk(lib.rank_of(".flac", 30000000, 240, 96000) == 5, "Hi-Res")
     chk(lib.rank_of(".mp3", 9000000, 240, 44100) == 3, "mp3 320K")
     chk(lib.rank_of(".mp3", 3000000, 240, 44100) == 1, "mp3 低码率")
-    // ---- 0.2.8 音质名称细化 ----
+    // ---- 0.2.7 音质名称细化 ----
     chk(lib.qname_ex(".flac", 26000000, 250, 44100, 4) == "FLAC", "无损显示 FLAC 格式")
     chk(lib.qname_ex(".flac", 45000000, 250, 96000, 5) == "FLAC Hi-Res", "高采样率 FLAC 标 Hi-Res")
     chk(lib.qname_ex(".ape", 30000000, 250, 44100, 4) == "APE", "无损显示 APE 格式")

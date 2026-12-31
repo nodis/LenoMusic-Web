@@ -73,7 +73,7 @@ export func qname_of(int rank): string {
     return "未知"
 }
 
-// ★ 0.2.8：更具体的音质名称。无损显示格式（FLAC/APE/WAV/ALAC，高采样率带 Hi-Res），
+// ★ 0.2.7：更具体的音质名称。无损显示格式（FLAC/APE/WAV/ALAC，高采样率带 Hi-Res），
 //   有损按 文件大小/时长 算出实际平均码率（如 MP3 320K / MP3 122K），不再笼统写「低码率」。
 export func qname_ex(string ext, int size, int dur, int sr, int rank): string {
     string e = ext.to_lower()

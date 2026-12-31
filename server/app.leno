@@ -122,7 +122,7 @@ func h_config(Dict req): Dict {
     return http.json({ok: true, version: st.APP_VERSION, feedbackUrl: st.FEEDBACK_URL, port: gPort, sources: srcs, settings: st.settings_dict()})
 }
 
-// ==================== 端口占用检测（0.2.8） ====================
+// ==================== 端口占用检测（0.2.7） ====================
 // 应用中心配置向导不支持自定义「测试」按钮，因此在应用内「设置 → 关于」提供检测入口；
 // 同时安装/升级/配置回调也会在写入前检测端口占用并给出明确失败原因。
 func hex4(int n): string {
@@ -334,7 +334,7 @@ func h_settings_get(Dict req): Dict {
 
 func h_settings_save(Dict req): Dict {
     Dict body = req_json(req)
-    // ★ 0.2.8：保存位置可选「默认下载目录」「任意已授权的存储卷内目录（自动登记为根目录）」或已有可写根目录。
+    // ★ 0.2.7：保存位置可选「默认下载目录」「任意已授权的存储卷内目录（自动登记为根目录）」或已有可写根目录。
     //   只读根目录内、无权访问、无法创建的目录一律拒绝。
     string wantDir = ""
     bool hasOutdir = body.has("outdir")

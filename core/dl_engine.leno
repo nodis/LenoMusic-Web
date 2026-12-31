@@ -500,7 +500,7 @@ export func probe_rows_budget(Array[Array[string]] rows, int budget): Array[Arra
     int i = 0
     while i < rows.len() {
         if budget > 0 and _int(times.ms()) - t0 > budget { break }     // 预算用完 ⇒ 剩下的不探了
-        // ★ 0.2.8：把整次预算摊到每一次探测上（单次超时不超过剩余预算），避免一个慢音源把收尾拖长
+        // ★ 0.2.7：把整次预算摊到每一次探测上（单次超时不超过剩余预算），避免一个慢音源把收尾拖长
         int remainMs = 6000
         if budget > 0 {
             remainMs = budget - (_int(times.ms()) - t0)
